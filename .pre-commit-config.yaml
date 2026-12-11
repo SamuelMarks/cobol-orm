@@ -1,26 +1,84 @@
+minimum_pre_commit_version: '3.2.0'
+default_install_hook_types:
+  - pre-commit
+default_stages:
+  - pre-commit
+fail_fast: false
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v4.6.0
+    rev: v6.0.0
     hooks:
+      - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: check-symlinks
+      - id: destroyed-symlinks
+      - id: check-yaml
+      - id: check-json
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+      - id: detect-private-key
       - id: trailing-whitespace
-        exclude: ^(generated|src/generated)/
+        exclude: ^(generated|src/generated|ffi)/
       - id: end-of-file-fixer
-        exclude: ^(generated|src/generated)/
+        exclude: ^(generated|src/generated|ffi)/
       - id: mixed-line-ending
-        exclude: ^(generated|src/generated)/
+        args: ['--fix=lf']
+        exclude: ^(generated|src/generated|ffi)/
 
-  - repo: local
+  - repo: https://github.com/pre-commit/mirrors-clang-format
+    rev: v22.1.5
     hooks:
       - id: clang-format
-        name: clang-format (ISO C89)
-        entry: clang-format --dry-run --Werror
-        language: system
+        name: Check ISO C89 formatting (PyPI clang-format)
+        args: ['--style=file', '--dry-run', '--Werror']
         files: ^(include|src|tests/c)/.*\.(c|h)$
         exclude: ^src/generated/
 
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.0
+    hooks:
+      - id: ruff-check
+        name: Lint Python scripts (PyPI ruff)
+        args: ['--select=E,F,W,I,B', '--ignore=E501,E402']
+      - id: ruff-format
+        name: Check Python formatting (PyPI ruff-format)
+        args: ['--check']
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1
+    hooks:
+      - id: shellcheck
+        name: Lint shell scripts (PyPI shellcheck-py)
+        args: ['--severity=warning']
+
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.35.1
+    hooks:
+      - id: yamllint
+        name: Lint YAML configs & workflows (PyPI yamllint)
+        args:
+          - '-d'
+          - '{extends: default, rules: {document-start: disable, line-length: disable, truthy: {check-keys: false}}}'
+
+  - repo: local
+    hooks:
+      - id: cmake-build
+        name: Configure & Build C89 + 10-Era COBOL Targets
+        entry: bash -c "if [ ! -f build/CMakeCache.txt ] || [ ! -f build/compile_commands.json ]; then cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON; fi && cmake --build build --parallel 4"
+        language: system
+        pass_filenames: false
+        always_run: true
+
       - id: cppcheck
         name: cppcheck (strict C89)
-        entry: cppcheck --enable=warning,style,performance,portability --std=c89 --error-exitcode=1 --inline-suppr --suppress=missingIncludeSystem --suppress=unusedFunction -I include -I src -I ../c-orm/include include src/cobol_orm_str.c src/cobol_orm_db.c src/cobol_orm_pool.c src/cobol_orm_tx.c src/cobol_orm_stmt.c src/cobol_orm_abstract.c src/cobol_orm_query.c src/cobol_orm_decimal.c src/cobol_orm_ebcdic.c src/cobol_orm_copybook.c src/cobol_orm_migrations.c src/cobol_orm_enterprise.c src/cobol_orm_legacy.c
+        entry: bash -c 'INC_ORM=""; if [ -d ../c-orm/include ]; then INC_ORM="-I ../c-orm/include"; elif [ -d ../../c-orm/include ]; then INC_ORM="-I ../../c-orm/include"; elif [ -d build/_deps/c_orm-src/include ]; then INC_ORM="-I build/_deps/c_orm-src/include"; fi; cppcheck --enable=warning,style,performance,portability --std=c89 --error-exitcode=1 --inline-suppr --suppress=missingIncludeSystem --suppress=unusedFunction -I include -I src $INC_ORM include src/cobol_orm_*.c'
+        language: system
+        pass_filenames: false
+
+      - id: check-python-docs-and-types
+        name: Check 100% Python Doc Coverage, Strict Mypy & 100% Python Branch Coverage
+        entry: bash -c "python3 scripts/check_py_docs.py && mypy --strict --ignore-missing-imports scripts tests/python && python3 -m coverage run --branch --source=scripts -m pytest -q tests/python && python3 -m coverage report --fail-under=100"
         language: system
         pass_filenames: false
 
@@ -72,8 +130,9 @@ repos:
         language: system
         pass_filenames: false
 
-      - id: cmake-build-and-test
-        name: CMake Build & Full C89 + 10-Era COBOL + Examples CTest Suite
-        entry: bash -c "cmake --build build --parallel 4 && ctest --test-dir build --output-on-failure"
+      - id: ctest
+        name: Full C89 + 10-Era COBOL + Examples CTest Suite
+        entry: ctest --test-dir build --output-on-failure
         language: system
         pass_filenames: false
+        always_run: true

@@ -37,4 +37,3 @@ int cdd_cobol_str_to_pic_x(const char *c_str, char *cob_buf,
   }
   return 0;
 }
-

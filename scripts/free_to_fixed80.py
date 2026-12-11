@@ -8,10 +8,16 @@ compatible with IBM Enterprise COBOL, Micro Focus, and GnuCOBOL -fixed, and
 verifies strict 72/80-column margin compliance.
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 import re
 import sys
+from typing import Sequence
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from corm_py_error import CormPyError
 
 AREA_A_RE = re.compile(
     r"^(IDENTIFICATION\s+DIVISION|ENVIRONMENT\s+DIVISION|DATA\s+DIVISION|"
@@ -23,12 +29,19 @@ AREA_A_RE = re.compile(
 )
 
 
-def wrap_comment(text):
-    """Wrap comment text into col-7 '*' fixed-format lines (<= 72 chars)."""
+def wrap_comment(text: str) -> list[str]:
+    """Wrap comment text into col-7 ``*`` fixed-format lines (<= 72 chars).
+
+    Args:
+        text: Unprefixed comment body string.
+
+    Returns:
+        List of fixed-80 comment lines with ``*`` in column 7.
+    """
     text = text.strip()
     if not text:
         return ["      *"]
-    out = []
+    out: list[str] = []
     max_body = 64  # cols 8..72 -> "      * " is 8 chars, leaving 64 chars
     words = text.split()
     cur = ""
@@ -40,22 +53,28 @@ def wrap_comment(text):
         else:
             out.append("      * " + cur[:max_body])
             cur = w
-    if cur:
-        out.append("      * " + cur[:max_body])
+    out.append("      * " + cur[:max_body])
     return out
 
 
-def wrap_code_line(indent_col, text):
-    """Wrap a COBOL statement cleanly within columns [indent_col..72]."""
+def wrap_code_line(indent_col: int, text: str) -> list[str]:
+    """Wrap a COBOL statement cleanly within columns ``[indent_col..72]``.
+
+    Args:
+        indent_col: Zero-based starting column index (7 for Area A, 11 for Area B).
+        text: Single COBOL statement or clause string.
+
+    Returns:
+        List of wrapped fixed-80 code lines never exceeding column 72.
+    """
     max_col = 72
     prefix = " " * indent_col
     if indent_col + len(text) <= max_col:
         return [prefix + text]
 
-    # Split at token boundaries outside quotes
-    tokens = []
+    tokens: list[str] = []
     cur = ""
-    in_q = None
+    in_q: str | None = None
     for ch in text:
         if in_q:
             cur += ch
@@ -74,7 +93,7 @@ def wrap_code_line(indent_col, text):
     if cur:
         tokens.append(cur)
 
-    lines = []
+    lines: list[str] = []
     line = prefix
     cont_prefix = " " * 15
     for tok in tokens:
@@ -85,14 +104,20 @@ def wrap_code_line(indent_col, text):
             if line.strip():
                 lines.append(line)
             line = cont_prefix + tok
-    if line.strip():
-        lines.append(line)
+    lines.append(line)
     return lines
 
 
-def convert_lines(lines):
-    """Convert free-format COBOL source lines into strict fixed-80 lines."""
-    out = []
+def convert_lines(lines: Sequence[str]) -> list[str]:
+    """Convert free-format COBOL source lines into strict fixed-80 lines.
+
+    Args:
+        lines: Sequence of raw free-format COBOL lines.
+
+    Returns:
+        List of converted 80-column fixed-format COBOL lines.
+    """
+    out: list[str] = []
     for raw in lines:
         line = raw.rstrip("\r\n")
         stripped = line.strip()
@@ -105,10 +130,9 @@ def convert_lines(lines):
             out.extend(wrap_comment(stripped[2:]))
             continue
 
-        # Strip inline *> comments safely outside quoted strings
         code_part = stripped
-        comment_part = None
-        in_q = None
+        comment_part: str | None = None
+        in_q: str | None = None
         for idx in range(len(stripped) - 1):
             ch = stripped[idx]
             if in_q:
@@ -124,23 +148,24 @@ def convert_lines(lines):
 
         if comment_part:
             out.extend(wrap_comment(comment_part))
-        if not code_part:
-            continue
 
-        if AREA_A_RE.match(code_part):
-            out.extend(wrap_code_line(7, code_part))
-        elif re.match(r"^(05|10|15|20|49|88)\s+", code_part):
-            out.extend(wrap_code_line(11, code_part))
-        elif code_part.upper().startswith("COPY "):
+        if AREA_A_RE.match(code_part) or code_part.upper().startswith("COPY "):
             out.extend(wrap_code_line(7, code_part))
         else:
             out.extend(wrap_code_line(11, code_part))
     return out
 
 
-def verify_fixed_file(path):
-    """Verify strict 72/80-column fixed-format compliance on a single file."""
-    errors = []
+def verify_fixed_file(path: str) -> list[str]:
+    """Verify strict 72/80-column fixed-format compliance on a single file.
+
+    Args:
+        path: Filesystem path to the fixed-format ``.cpy``/``.cbl`` file.
+
+    Returns:
+        List of diagnostic error strings (empty when 100% compliant).
+    """
+    errors: list[str] = []
     with open(path, "r", encoding="utf-8") as fp:
         for lineno, raw in enumerate(fp, 1):
             line = raw.rstrip("\r\n")
@@ -150,7 +175,7 @@ def verify_fixed_file(path):
                 errors.append(
                     f"{path}:{lineno}: forbidden free-format token in fixed file"
                 )
-            if line and len(line) >= 7:
+            if len(line) >= 7:
                 ind = line[6]
                 if ind not in (" ", "*", "/", "-", "D", "d"):
                     errors.append(
@@ -159,8 +184,15 @@ def verify_fixed_file(path):
     return errors
 
 
-def main():
-    """CLI entry point for free_to_fixed80.py."""
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point for ``free_to_fixed80.py``.
+
+    Args:
+        argv: Optional command-line argument vector (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        ``int(CormPyError.OK)`` on compliance/conversion, else ``COBOL_COLUMN_OVERFLOW``.
+    """
     parser = argparse.ArgumentParser(
         description="Convert or verify fixed 80-column COBOL."
     )
@@ -169,10 +201,10 @@ def main():
     )
     parser.add_argument("-i", "--input", help="Input free-format .cpy/.cbl file")
     parser.add_argument("-o", "--output", help="Output fixed-format .cpy/.cbl file")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.verify:
-        all_errs = []
+        all_errs: list[str] = []
         for target in args.verify:
             if os.path.isdir(target):
                 for root, _, files in os.walk(target):
@@ -182,13 +214,17 @@ def main():
             else:
                 all_errs.extend(verify_fixed_file(target))
         if all_errs:
-            for e in all_errs:
-                print(e, file=sys.stderr)
-            return 1
-        return 0
+            for err in all_errs:
+                print(err, file=sys.stderr)
+            return int(CormPyError.COBOL_COLUMN_OVERFLOW)
+        return int(CormPyError.OK)
 
     if not args.input or not args.output:
-        parser.error("Provide either --verify or both --input and --output")
+        print(
+            "Error: Provide either --verify or both --input and --output",
+            file=sys.stderr,
+        )
+        return int(CormPyError.COBOL_COLUMN_OVERFLOW)
 
     with open(args.input, "r", encoding="utf-8") as fp:
         src_lines = fp.readlines()
@@ -199,11 +235,11 @@ def main():
             fp.write(ln + "\n")
     errs = verify_fixed_file(args.output)
     if errs:
-        for e in errs:
-            print(e, file=sys.stderr)
-        return 1
-    return 0
+        for err in errs:
+            print(err, file=sys.stderr)
+        return int(CormPyError.COBOL_COLUMN_OVERFLOW)
+    return int(CormPyError.OK)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     sys.exit(main())

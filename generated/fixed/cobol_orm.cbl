@@ -5361,4 +5361,3 @@
            END-CALL
            GOBACK.
        END PROGRAM COBOL-ORM-LEGACY-RESET.
-

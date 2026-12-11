@@ -1,15 +1,15 @@
 # `cobol-orm`
 
-[![C89 Strict](https://img.shields.io/badge/C-ISO%20C89%20pedantic%20-blue)](#quality-gates)
+[![C89 Strict](https://img.shields.io/badge/C-ISO%20C89%20pedantic%20-blue)](#quality-gates--verification)
 [![COBOL Standards](https://img.shields.io/badge/COBOL-60%20..%202023%20(10%2F10)-brightgreen)](#multi-era-cobol-compatibility-matrix)
-[![Doc Coverage](https://img.shields.io/badge/doc%20coverage-100%25-brightgreen)](#quality-gates)
-[![Line Coverage](https://img.shields.io/badge/line%20coverage-100%25%20(2330%2F2330)-brightgreen)](#quality-gates)
-[![Branch Coverage](https://img.shields.io/badge/branch%20coverage-100%25%20(1039%2F1039)-brightgreen)](#quality-gates)
-[![Function Coverage](https://img.shields.io/badge/function%20coverage-100%25%20(150%2F150)-brightgreen)](#quality-gates)
+[![Doc Coverage](https://img.shields.io/badge/doc%20coverage-100%25-brightgreen)](#quality-gates--verification)
+[![Line Coverage](https://img.shields.io/badge/line%20coverage-100%25%20(2330%2F2330)-brightgreen)](#quality-gates--verification)
+[![Branch Coverage](https://img.shields.io/badge/branch%20coverage-100%25%20(1039%2F1039)-brightgreen)](#quality-gates--verification)
+[![Function Coverage](https://img.shields.io/badge/function%20coverage-100%25%20(150%2F150)-brightgreen)](#quality-gates--verification)
 [![cobol-orm CI](https://github.com/SamuelMarks/cobol-orm/actions/workflows/ci.yml/badge.svg)](https://github.com/SamuelMarks/cobol-orm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-blue)](#license)
 
-**`cobol-orm`** is a production-grade, strongly-typed COBOL ORM and database FFI library exposing [`c-orm`](../c-orm) to **all 10 historical and modern COBOL standards** (`COBOL-60` through `COBOL-2023`), reproducibly generated with [`cdd-c`](../cdd-c) (`cdd-c bind -l cobol`) and backed by an ISO C89 FFI facade, dual **free-format** and **strict fixed 80-column** COBOL libraries, and an endian-independent `USAGE DISPLAY` `COMMAREA` bridge for legacy dialects.
+**`cobol-orm`** is a production-grade, strongly-typed COBOL ORM and database FFI library exposing [`c-orm`](https://github.com/SamuelMarks/c-orm) to **all 10 historical and modern COBOL standards** (`COBOL-60` through `COBOL-2023`), reproducibly generated with [`cdd-c`](https://github.com/SamuelMarks/cdd-c) (`cdd-c bind -l cobol`) and backed by an ISO C89 FFI facade, dual **free-format** and **strict fixed 80-column** COBOL libraries, and an endian-independent `USAGE DISPLAY` `COMMAREA` bridge for legacy dialects.
 
 ---
 
@@ -224,8 +224,9 @@ All modern examples exist in **both** free-format (`examples/free/`) and strict 
 | Full CTest Suite (34 tests) | `ctest --test-dir build --output-on-failure` | 34/34 passing (C89, ABI, 10 eras, E2E, IBM/MF strict, 17 examples) |
 | C89 Coverage (100%) | `gcovr --gcov-executable "xcrun llvm-cov gcov" -r . --filter 'src/.*\.c' --fail-under-line 100 --fail-under-branch 100 --fail-under-function 100 build-cov` | 100.0% fn (`150/150`), 100.0% line (`2330/2330`), 100.0% branch (`1039/1039`) |
 | COBOL Coverage (100%) | `python3 scripts/check_cobol_coverage.py --build-dir build` | 100.0% fn (`42/42`), 100.0% line (`114/114`), 100.0% branch (`12/12`), 10/10 eras |
-| Documentation Coverage (100%) | `python3 scripts/generate_undercovered.py --doc` | Zero Doxygen warnings (incl. `src/generated/`) + zero COBOL doc gaps |
-| Strong Typing & Linters | `pre-commit run --all-files` | `clang-format`, `cppcheck`, `libclang` enum-return & no-discard checks, fixed-80 margins, binding drift, `cobc` strict syntax |
+| Documentation Coverage (100%) | `python3 scripts/generate_undercovered.py --doc && python3 scripts/check_py_docs.py` | Zero Doxygen warnings (incl. `src/generated/`), zero COBOL doc gaps (incl. `generated/`), 100% Python AST doc coverage |
+| Python Tooling Coverage & Types (100%) | `mypy --strict --ignore-missing-imports scripts tests/python && python3 -m coverage run --branch --source=scripts -m pytest -q tests/python && python3 -m coverage report --fail-under=100` | Zero `mypy --strict` errors, 100.0% Python function, line, and branch coverage |
+| Strong Typing & Linters | `pre-commit run --all-files` | `clang-format`, `cppcheck`, `ruff`, `shellcheck`, `yamllint`, `libclang` enum-return & no-discard checks, fixed-80 margins, binding drift, `cobc` strict syntax |
 | Memory & UB Safety | `cmake -S . -B build-asan -DCOBOL_ORM_ENABLE_ASAN=ON && cmake --build build-asan --target test_cobol_orm_c && ctest --test-dir build-asan -R c89` | Zero leaks, zero undefined behavior |
 
 ---
@@ -244,7 +245,7 @@ cobol-orm/
 ├── cobol/{free,fixed}/              # 21-subprogram CORM-* wrapper library (free + IBM-strict fixed-80)
 ├── cobol/era/cobol60..cobol2023/    # 10-standard COBOL verification suites (COBOL-60 .. COBOL-2023)
 ├── examples/{free,fixed,migrations}/# 17 runnable free & fixed COBOL examples + sample SQL migrations
-├── tests/{c,cobol}/                 # C89 unit/ABI/OOM suite (greatest.h) + free/fixed COBOL E2E suites
+├── tests/{c,cobol,python}/          # C89 unit/ABI/OOM suite (greatest.h), free/fixed COBOL E2E suites & 100%-covered Python script tests
 ├── scripts/                         # Codegen, fixed-80 converter, real coverage, doc, clang-lint & shield scripts
 └── docs/                            # Detailed API, Copybook CRUD, Enterprise Fixed-80, Error & Memory guides
 ```

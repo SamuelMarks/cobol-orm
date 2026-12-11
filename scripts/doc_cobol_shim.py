@@ -7,46 +7,78 @@
 JSON so `src/generated/` passes `doxygen Doxyfile.in` (`WARN_AS_ERROR=YES`).
 """
 
+from __future__ import annotations
+
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
+from typing import Any, Sequence
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from corm_py_error import CormPyError
 
 
-def load_ir_docs(ir_path):
-    """Build lookup tables for struct and field docstrings from FFI IR JSON."""
-    data = json.loads(Path(ir_path).read_text(encoding="utf-8"))
-    struct_docs = {}
-    field_docs = {}
+def load_ir_docs(
+    ir_path: str | Path,
+) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    """Build lookup tables for struct and field docstrings from FFI IR JSON.
+
+    Args:
+        ir_path: Filesystem path to the normalized FFI IR JSON document.
+
+    Returns:
+        Two-element tuple ``(struct_docs, field_docs)`` mapping struct names to
+        brief descriptions and per-field docstring dictionaries.
+    """
+    data: dict[str, Any] = json.loads(Path(ir_path).read_text(encoding="utf-8"))
+    struct_docs: dict[str, str] = {}
+    field_docs: dict[str, dict[str, str]] = {}
     for node in data.get("nodes", []):
         name = node.get("name")
-        if not name:
+        if not isinstance(name, str) or not name:
             continue
-        doc = (node.get("doc_comment") or "").strip()
+        doc = str(node.get("doc_comment") or "").strip()
         if doc:
             struct_docs[name] = doc
-        fmap = {}
-        for f in node.get("fields", []):
-            fname = f.get("name")
-            fdoc = (f.get("doc_comment") or "").strip()
-            if fname and fdoc:
+        fmap: dict[str, str] = {}
+        for fld in node.get("fields", []):
+            fname = fld.get("name")
+            fdoc = str(fld.get("doc_comment") or "").strip()
+            if isinstance(fname, str) and fname and fdoc:
                 fmap[fname] = fdoc
         if fmap:
             field_docs[name] = fmap
     return struct_docs, field_docs
 
 
-def format_doxygen_brief(text, indent=""):
-    """Format a single-line or multi-line docstring as a Doxygen block."""
+def format_doxygen_brief(text: str, indent: str = "") -> str:
+    """Format a single-line or multi-line docstring as a Doxygen block.
+
+    Args:
+        text: Raw docstring text (with or without ``@brief``).
+        indent: Leading indentation prefix to prepend to the comment line.
+
+    Returns:
+        Formatted single-line Doxygen ``/** ... */`` string ending in ``\\n``.
+    """
     clean = " ".join(line.strip() for line in text.splitlines() if line.strip())
     if "@brief" in clean:
         return f"{indent}/** {clean} */\n"
     return f"{indent}/** @brief {clean} */\n"
 
 
-def prev_is_doc(out):
-    """Return True if the last non-empty emitted line closes a Doxygen comment."""
+def prev_is_doc(out: Sequence[str]) -> bool:
+    """Determine whether the last non-empty emitted line closes a Doxygen comment.
+
+    Args:
+        out: Sequence of previously emitted header lines.
+
+    Returns:
+        ``True`` if the most recent non-blank line ends with ``*/``, else ``False``.
+    """
     for prev in reversed(out):
         s = prev.strip()
         if not s:
@@ -55,11 +87,24 @@ def prev_is_doc(out):
     return False
 
 
-def annotate_shim_header(hdr_text, struct_docs, field_docs):
-    """Inject missing Doxygen comments into a cdd-c COBOL shim header."""
+def annotate_shim_header(
+    hdr_text: str,
+    struct_docs: dict[str, str],
+    field_docs: dict[str, dict[str, str]],
+) -> str:
+    """Inject missing Doxygen comments into a cdd-c COBOL shim header.
+
+    Args:
+        hdr_text: Original generated shim header C source text.
+        struct_docs: Mapping of struct/union names to docstring text.
+        field_docs: Nested mapping of struct/union names to field docstrings.
+
+    Returns:
+        Doxygen-complete C89 header text.
+    """
     lines = hdr_text.splitlines(keepends=True)
-    out = []
-    cur_struct = None
+    out: list[str] = []
+    cur_struct: str | None = None
     in_struct = False
 
     guard_re = re.compile(r"^#define\s+(CDD_COBOL_SHIM_[A-Z0-9_]+)\s*$")
@@ -171,8 +216,15 @@ def annotate_shim_header(hdr_text, struct_docs, field_docs):
     return "".join(out)
 
 
-def main():
-    """CLI entry point for annotating generated C89 COBOL ABI shim headers."""
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point for annotating generated C89 COBOL ABI shim headers.
+
+    Args:
+        argv: Optional command-line argument vector (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        ``int(CormPyError.OK)`` on successful in-place header annotation.
+    """
     parser = argparse.ArgumentParser(
         description="Annotate cdd-c COBOL shim header with Doxygen comments."
     )
@@ -180,7 +232,7 @@ def main():
     parser.add_argument(
         "--header", required=True, help="Path to *_cobol_shim.h to annotate in place"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     struct_docs, field_docs = load_ir_docs(args.ir)
     hdr_path = Path(args.header)
@@ -188,8 +240,8 @@ def main():
         hdr_path.read_text(encoding="utf-8"), struct_docs, field_docs
     )
     hdr_path.write_text(annotated, encoding="utf-8")
-    return 0
+    return int(CormPyError.OK)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     sys.exit(main())

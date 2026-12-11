@@ -1,17 +1,66 @@
-* text=auto
+# Default: auto-detect text files and normalize line endings to LF on commit
+* text=auto eol=lf
 
-*.cmd text eol=crlf
-*.ps1 text eol=crlf
-*.bat text eol=crlf
+# COBOL Source Programs & Copybooks (COBOL-60 through COBOL-2023)
+*.cbl text eol=lf linguist-language=COBOL
+*.cob text eol=lf linguist-language=COBOL
+*.CBL text eol=lf linguist-language=COBOL
+*.COB text eol=lf linguist-language=COBOL
+*.cpy text eol=lf linguist-language=COBOL
+*.CPY text eol=lf linguist-language=COBOL
 
-*.sh text eol=lf
-*.Dockerfile text eol=lf
-Dockerfile text eol=lf
+# ISO C89 / C90 FFI Facades, Shims & Headers
+*.c text eol=lf diff=c linguist-language=C
+*.h text eol=lf diff=c linguist-language=C
+
+# Machine-Generated cdd-c FFI Bindings & Normalized IR
+generated/** linguist-generated=true
+src/generated/** linguist-generated=true
+ffi/*.json linguist-generated=true
+
+# Build Systems, CMake, Doxygen, Shell & Python Tooling
+CMakeLists.txt text eol=lf
+*.cmake text eol=lf
+*.cmake.in text eol=lf
+Doxyfile.in text eol=lf
+*.sh text eol=lf diff=bash
+*.py text eol=lf diff=python
 *.yml text eol=lf
 *.yaml text eol=lf
-
-LICENSE-CC0 text eol=lf
-README.md text eol=lf
-.gitignore text eol=lf
-.gitattributes text eol=lf
+.clang-format text eol=lf
+.cppcheck text eol=lf
 .editorconfig text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+.pre-commit-config.yaml text eol=lf
+
+# Windows batch & PowerShell scripts require CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# JSON, SQL & Documentation
+*.json text eol=lf
+*.sql text eol=lf
+*.md text eol=lf diff=markdown linguist-documentation=true
+LICENSE* text eol=lf
+
+# Binary, Library, Archive & Coverage Artifacts
+*.a binary
+*.o binary
+*.obj binary
+*.lo binary
+*.so binary
+*.dylib binary
+*.dll binary
+*.exe binary
+*.lib binary
+*.pdb binary
+*.gcno binary
+*.gcda binary
+*.profraw binary
+*.profdata binary
+*.tar binary
+*.gz binary
+*.tgz binary
+*.zip binary

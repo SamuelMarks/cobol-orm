@@ -7,13 +7,20 @@ live `gcovr`, `scripts/check_cobol_coverage.py`, and `generate_undercovered.py -
 measurements. Supports `--check` mode for CI/pre-commit drift verification.
 """
 
+from __future__ import annotations
+
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
+from typing import Sequence
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from corm_py_error import CormPyError, CormPyException
 from generate_undercovered import (
+    CCovSummary,
+    CobolCovSummary,
     check_c_docs,
     check_cobol_docs,
     collect_c_coverage,
@@ -21,14 +28,22 @@ from generate_undercovered import (
 )
 
 
-def update_readme_text(readme_text, c_cov, cob_cov, doc_ok):
-    """Return updated README.md content with live coverage & doc badge counts.
+def update_readme_text(
+    readme_text: str,
+    c_cov: CCovSummary,
+    cob_cov: CobolCovSummary,
+    doc_ok: bool,
+) -> str:
+    """Return updated ``README.md`` content with live coverage and doc badge counts.
 
-    @param[in] readme_text Existing README.md markdown content.
-    @param[in] c_cov Dictionary of C89 gcovr summary metrics.
-    @param[in] cob_cov Dictionary of COBOL execution coverage metrics.
-    @param[in] doc_ok True when C89 and COBOL documentation coverage is 100%.
-    @return Updated README.md markdown content.
+    Args:
+        readme_text: Existing ``README.md`` Markdown content.
+        c_cov: Dictionary of C89 ``gcovr`` summary metrics.
+        cob_cov: Dictionary of COBOL execution coverage metrics.
+        doc_ok: ``True`` when C89 and COBOL documentation coverage is 100%.
+
+    Returns:
+        Updated ``README.md`` Markdown content string.
     """
     line_pct = int(round(c_cov["line_percent"]))
     br_pct = int(round(c_cov["branch_percent"]))
@@ -86,10 +101,14 @@ def update_readme_text(readme_text, c_cov, cob_cov, doc_ok):
     return updated
 
 
-def main():
-    """CLI entry point for updating or verifying README.md coverage shields.
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point for updating or verifying ``README.md`` coverage shields.
 
-    @return Exit status code (`0` on success, `1` on drift or doc gap).
+    Args:
+        argv: Optional command-line argument vector (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        ``int(CormPyError.OK)`` on success, non-zero :class:`CormPyError` on drift or error.
     """
     parser = argparse.ArgumentParser(
         description="Update or verify README.md coverage & doc badges."
@@ -104,7 +123,7 @@ def main():
     parser.add_argument(
         "--check", action="store_true", help="Fail if README.md badges are out of date"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     root = Path(args.root).resolve()
 
     c_ok, c_gaps = check_c_docs(root)
@@ -112,10 +131,14 @@ def main():
     if not c_ok or not cob_ok:
         for g in c_gaps + cob_gaps:
             print(f"DOC GAP: {g}", file=sys.stderr)
-        return 1
+        return int(CormPyError.DOC_COVERAGE_FAILED)
 
-    c_cov = collect_c_coverage(root, root / args.cov_dir)
-    cob_cov = collect_cobol_coverage(root, root / args.build_dir)
+    try:
+        c_cov = collect_c_coverage(root, root / args.cov_dir)
+        cob_cov = collect_cobol_coverage(root, root / args.build_dir)
+    except CormPyException as exc:
+        print(f"FAIL: {exc.detail}", file=sys.stderr)
+        return int(exc.code)
 
     readme_path = root / "README.md"
     old_text = readme_path.read_text(encoding="utf-8")
@@ -127,14 +150,14 @@ def main():
                 "FAIL: README.md shields are stale; run python3 scripts/update_shields.py.",
                 file=sys.stderr,
             )
-            return 1
+            return int(CormPyError.SHIELD_DRIFT)
         print("OK: README.md coverage and documentation shields are up to date.")
-        return 0
+        return int(CormPyError.OK)
 
     readme_path.write_text(new_text, encoding="utf-8")
     print("OK: Updated README.md shields with live 100% coverage and doc metrics.")
-    return 0
+    return int(CormPyError.OK)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     sys.exit(main())

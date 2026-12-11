@@ -1,15 +1,20 @@
-# Build directories
+# Build & staging directories
 build/
 build-*/
 cmake-build-*/
 out/
+dist/
+stage/
+release-assets/
 
 # Compiled binaries and object files
 *.o
 *.obj
+*.lo
 *.a
 *.lib
 *.so
+*.so.*
 *.dylib
 *.dll
 *.exe
@@ -22,25 +27,39 @@ out/
 *.gcda
 *.gcno
 *.gcov
+*.info
+*.profraw
+*.profdata
 coverage/
 .coverage
+.coverage.*
+coverage.json
+coverage.xml
+UNDERCOVERED.md
+TODO_PLAN.md
 
 # Generated docs & IDE metadata
 docs/html/
 docs/latex/
+docs/xml/
 compile_commands.json
 .DS_Store
 .vscode/
 .idea/
 
-# Temporary test databases and logs
+# Temporary test databases, GnuCOBOL intermediates, and logs
 *.db
 *.sqlite
 *.sqlite3
 *.log
+*.c.h
+*.c.l*.h
+*.i
 /tmp/
 
-# Python bytecode
+# Python & linter caches
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

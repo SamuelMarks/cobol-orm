@@ -11,6 +11,8 @@ COBOL source lines and `IF`/`EVALUATE` conditions. Also verifies 10/10 COBOL
 standard era coverage (`COBOL-60` .. `COBOL-2023`).
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 import re
@@ -19,6 +21,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Sequence, TypedDict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from corm_py_error import CormPyError, CormPyException
 
 MARKER_RE = re.compile(
     r"/\*\s*Line:\s*(\d+)\s*:\s*([A-Za-z0-9_-]+)(?:\s+([A-Za-z0-9_-]+))?\s*:\s*[^*]+\*/"
@@ -26,17 +32,44 @@ MARKER_RE = re.compile(
 GCOV_LINE_RE = re.compile(r"^\s*([^:]+):\s*(\d+):(.*)$")
 BRANCH_RE = re.compile(r"^branch\s+\d+\s+taken\s+(\d+)")
 BRANCH_NEVER_RE = re.compile(r"^branch\s+\d+\s+never\s+executed")
+LABEL_ONLY_RE = re.compile(r"^\s*l_\d+:\s*;\s*(?:/\*.*\*/\s*)?$")
 
 COND_STMTS = {"IF", "EVALUATE"}
 IGNORED_STMTS = {"last"}
 
 
-def find_ffi_library(root, build_dir):
-    """Locate built libcobol_orm_ffi shared library."""
+class CobolCovReport(TypedDict):
+    """Per-library COBOL execution coverage report dictionary."""
+
+    label: str
+    fn_hit: int
+    fn_total: int
+    line_hit: int
+    line_total: int
+    br_hit: int
+    br_total: int
+    missed_fn: list[str]
+    missed_lines: list[tuple[int, str]]
+    missed_br: list[tuple[int, int]]
+
+
+def find_ffi_library(root: Path, build_dir: Path) -> Path | None:
+    """Locate built ``libcobol_orm_ffi`` shared library.
+
+    Args:
+        root: Repository root directory.
+        build_dir: Target CMake build directory.
+
+    Returns:
+        Resolved :class:`Path` to ``libcobol_orm_ffi`` when present, else ``None``.
+    """
     candidates = [
         Path(build_dir) / "libcobol_orm_ffi.dylib",
         Path(build_dir) / "libcobol_orm_ffi.so",
+        Path(build_dir) / "lib" / "libcobol_orm_ffi.dylib",
+        Path(build_dir) / "lib" / "libcobol_orm_ffi.so",
         Path(build_dir) / "cobol_orm_ffi.dll",
+        Path(build_dir) / "lib" / "lib" / "cobol_orm_ffi.dll",
         root / "build" / "libcobol_orm_ffi.dylib",
         root / "build" / "libcobol_orm_ffi.so",
         root / "build-cov" / "libcobol_orm_ffi.dylib",
@@ -48,8 +81,22 @@ def find_ffi_library(root, build_dir):
     return None
 
 
-def find_cobc_inc_dir():
-    """Discover GnuCOBOL libcob.h include directory via cobc --info or common prefixes."""
+def find_cobc_inc_dir(
+    fallback_dirs: Sequence[str] = (
+        "/opt/homebrew/include",
+        "/usr/local/include",
+        "/usr/include",
+    ),
+) -> str | None:
+    """Discover GnuCOBOL ``libcob.h`` include directory via ``cobc --info`` or fallbacks.
+
+    Args:
+        fallback_dirs: Ordered fallback include directories to probe when ``cobc --info``
+            does not report an explicit ``-I`` directory containing ``libcob.h``.
+
+    Returns:
+        Directory path containing ``libcob.h``, or ``None`` if not found.
+    """
     try:
         out = subprocess.check_output(
             ["cobc", "--info"], text=True, stderr=subprocess.STDOUT
@@ -58,27 +105,41 @@ def find_cobc_inc_dir():
             m = re.search(r"-I\s*(\S+)", line)
             if m and Path(m.group(1), "libcob.h").is_file():
                 return m.group(1)
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         pass
-    for d in ("/opt/homebrew/include", "/usr/local/include", "/usr/include"):
+    for d in fallback_dirs:
         if Path(d, "libcob.h").is_file():
             return d
     return None
 
 
-def is_clang_compiler(cc):
-    """Return True if the C compiler `cc` identifies itself as Clang/LLVM."""
+def is_clang_compiler(cc: str) -> bool:
+    """Determine whether the C compiler ``cc`` identifies itself as Clang/LLVM.
+
+    Args:
+        cc: C compiler executable name or path.
+
+    Returns:
+        ``True`` if ``cc --version`` contains ``clang``, else ``False``.
+    """
     try:
         out = subprocess.check_output(
             [cc, "--version"], text=True, stderr=subprocess.STDOUT
         )
         return "clang" in out.lower()
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
-def get_gcov_cmd(cc="cc"):
-    """Return appropriate gcov command vector matching the compiler `cc`."""
+def get_gcov_cmd(cc: str = "cc") -> list[str]:
+    """Build the ``gcov`` command vector matching the active compiler ``cc``.
+
+    Args:
+        cc: C compiler executable name or path.
+
+    Returns:
+        Command list for invoking ``gcov`` with branch and count flags.
+    """
     if sys.platform == "darwin" and shutil.which("xcrun"):
         return ["xcrun", "llvm-cov", "gcov", "-b", "-c"]
     if is_clang_compiler(cc) and shutil.which("llvm-cov"):
@@ -86,8 +147,29 @@ def get_gcov_cmd(cc="cc"):
     return ["gcov", "-b", "-c"]
 
 
-def measure_cobol_lib(root, mode, lib_rel, test_rel, copybook_dir, ffi_lib, cobc_inc):
-    """Compile a COBOL wrapper library with --coverage, execute tests, and report fn/line/branch stats."""
+def measure_cobol_lib(
+    root: Path,
+    mode: str,
+    lib_rel: str,
+    test_rel: str,
+    copybook_dir: str,
+    ffi_lib: Path,
+    cobc_inc: str | None,
+) -> CobolCovReport:
+    """Compile a COBOL wrapper library with ``--coverage``, run E2E tests, and collect ``gcov``.
+
+    Args:
+        root: Repository root directory.
+        mode: COBOL source format (``"free"`` or ``"fixed"``).
+        lib_rel: Relative path to ``cobol_orm_lib.cbl``.
+        test_rel: Relative path to the format-matching E2E COBOL test program.
+        copybook_dir: Relative path to the format-matching copybook directory.
+        ffi_lib: Resolved ``libcobol_orm_ffi`` shared library path.
+        cobc_inc: Optional directory containing ``libcob.h``.
+
+    Returns:
+        Parsed :class:`CobolCovReport` dictionary from :func:`parse_cobol_gcov`.
+    """
     fmt_flag = "-free" if mode == "free" else "-fixed"
     lib_src = (root / lib_rel).resolve()
     test_src = (root / test_rel).resolve()
@@ -99,7 +181,6 @@ def measure_cobol_lib(root, mode, lib_rel, test_rel, copybook_dir, ffi_lib, cobc
         gen_o = tmp_path / f"cobol_orm_lib_{mode}.o"
         runner = tmp_path / f"runner_{mode}"
 
-        # 1. Translate COBOL wrapper library to C with full source-line annotations
         subprocess.run(
             [
                 "cobc",
@@ -119,7 +200,6 @@ def measure_cobol_lib(root, mode, lib_rel, test_rel, copybook_dir, ffi_lib, cobc
             cwd=str(tmp_path),
         )
 
-        # 2. Compile generated C with --coverage
         cc = os.environ.get("CC", "cc")
         cc_cmd = [cc, "-c", "--coverage", "-O0", "-g", "-I", str(tmp_path)]
         if cobc_inc:
@@ -127,7 +207,6 @@ def measure_cobol_lib(root, mode, lib_rel, test_rel, copybook_dir, ffi_lib, cobc
         cc_cmd.extend([str(gen_c), "-o", str(gen_o)])
         subprocess.run(cc_cmd, check=True, cwd=str(tmp_path))
 
-        # 3. Link E2E COBOL test against instrumented wrapper object & libcobol_orm_ffi
         cobc_link = [
             "cobc",
             "-x",
@@ -170,38 +249,45 @@ def measure_cobol_lib(root, mode, lib_rel, test_rel, copybook_dir, ffi_lib, cobc
                 ]
             )
         subprocess.run(cobc_link, check=True, cwd=str(tmp_path))
-
-        # 4. Run E2E COBOL test from repository root
         subprocess.run([str(runner)], check=True, cwd=str(root))
 
-        # 5. Collect gcov branch + line execution report for generated C
         gcov_cmd = get_gcov_cmd(cc) + [str(gen_c)]
         subprocess.run(
             gcov_cmd,
             check=True,
             cwd=str(tmp_path),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
         )
 
         gcov_file = tmp_path / f"{gen_c.name}.gcov"
         if not gcov_file.is_file():
-            raise RuntimeError(f"Expected gcov output not found: {gcov_file}")
+            raise CormPyException(
+                CormPyError.MISSING_COVERAGE_ARTIFACTS,
+                f"Expected gcov output not found: {gcov_file}",
+            )
 
         return parse_cobol_gcov(gcov_file, lib_rel)
 
 
-def parse_cobol_gcov(gcov_file, label):
-    """Map GnuCOBOL C gcov line/branch counters back to COBOL PROGRAM-IDs, lines, and IF/EVALUATE branches."""
+def parse_cobol_gcov(gcov_file: Path, label: str) -> CobolCovReport:
+    """Map GnuCOBOL C ``gcov`` counters back to COBOL ``PROGRAM-ID``s, lines, and branches.
+
+    Args:
+        gcov_file: Path to the ``.c.gcov`` report produced for the transpiled COBOL C file.
+        label: Human-readable COBOL source relative path label.
+
+    Returns:
+        Populated :class:`CobolCovReport` dictionary with hit/total counts and missed items.
+    """
     lines = gcov_file.read_text(encoding="utf-8", errors="replace").splitlines()
 
-    entries = {}  # prog_name -> exec_count
-    stmt_lines = {}  # (cob_line, stmt_kind) -> max_exec_count
-    branches = {}  # cob_line -> list of taken counts for the primary conditional if()
+    entries: dict[str, int] = {}
+    stmt_lines: dict[tuple[int, str], int] = {}
+    branches: dict[int, list[int]] = {}
 
-    cur_entry = None
-    cur_stmt_key = None
-    cur_cond_line = None
+    cur_entry: str | None = None
+    cur_stmt_key: tuple[int, str] | None = None
+    cur_cond_line: int | None = None
     cond_if_seen = False
 
     for raw in lines:
@@ -209,66 +295,68 @@ def parse_cobol_gcov(gcov_file, label):
         if bm:
             if cur_cond_line is not None and cond_if_seen:
                 branches.setdefault(cur_cond_line, []).append(int(bm.group(1)))
-            continue
-        if BRANCH_NEVER_RE.match(raw):
+        elif BRANCH_NEVER_RE.match(raw):
             if cur_cond_line is not None and cond_if_seen:
                 branches.setdefault(cur_cond_line, []).append(0)
-            continue
-
-        gm = GCOV_LINE_RE.match(raw)
-        if not gm:
-            continue
-
-        count_str = gm.group(1).strip()
-        code = gm.group(3)
-
-        mm = MARKER_RE.search(code)
-        if mm:
-            cob_line = int(mm.group(1))
-            stmt_kind = mm.group(2)
-            arg_tok = mm.group(3)
-            cur_cond_line = None
-            cond_if_seen = False
-
-            if stmt_kind == "Entry" and arg_tok:
-                cur_entry = arg_tok
-                entries.setdefault(cur_entry, 0)
-                cur_stmt_key = None
-            elif stmt_kind in IGNORED_STMTS:
-                cur_stmt_key = None
-            else:
-                cur_stmt_key = (cob_line, stmt_kind)
-                stmt_lines.setdefault(cur_stmt_key, 0)
-                if stmt_kind in COND_STMTS:
-                    cur_cond_line = cob_line
-                    branches.setdefault(cob_line, [])
-            continue
-
-        # Executable C line count
-        exec_cnt = 0
-        if count_str.isdigit():
-            exec_cnt = int(count_str)
-        elif count_str.endswith("*") and count_str[:-1].isdigit():
-            exec_cnt = int(count_str[:-1])
         else:
-            continue
+            gm = GCOV_LINE_RE.match(raw)
+            if gm:
+                count_str = gm.group(1).strip()
+                code = gm.group(3)
+                mm = MARKER_RE.search(code)
+                if mm:
+                    cob_line = int(mm.group(1))
+                    stmt_kind = mm.group(2)
+                    arg_tok = mm.group(3)
+                    cur_cond_line = None
+                    cond_if_seen = False
 
-        if cur_entry is not None and entries[cur_entry] == 0 and exec_cnt > 0:
-            entries[cur_entry] = exec_cnt
+                    if stmt_kind == "Entry" and arg_tok:
+                        cur_entry = arg_tok
+                        entries.setdefault(cur_entry, 0)
+                        cur_stmt_key = None
+                    elif stmt_kind in IGNORED_STMTS:
+                        cur_stmt_key = None
+                    else:
+                        cur_stmt_key = (cob_line, stmt_kind)
+                        stmt_lines.setdefault(cur_stmt_key, 0)
+                        if stmt_kind in COND_STMTS:
+                            cur_cond_line = cob_line
+                            branches.setdefault(cob_line, [])
+                else:
+                    exec_cnt: int | None = None
+                    if count_str.isdigit():
+                        exec_cnt = int(count_str)
+                    elif count_str.endswith("*") and count_str[:-1].isdigit():
+                        exec_cnt = int(count_str[:-1])
+                    elif count_str.startswith("#") and not LABEL_ONLY_RE.match(code):
+                        exec_cnt = 0
 
-        if cur_stmt_key is not None:
-            if exec_cnt > stmt_lines[cur_stmt_key]:
-                stmt_lines[cur_stmt_key] = exec_cnt
+                    if exec_cnt is not None:
+                        if (
+                            cur_entry is not None
+                            and entries[cur_entry] == 0
+                            and exec_cnt > 0
+                        ):
+                            entries[cur_entry] = exec_cnt
 
-        if cur_cond_line is not None and not cond_if_seen and "if (" in code:
-            cond_if_seen = True
-        elif (
-            cur_cond_line is not None
-            and cond_if_seen
-            and len(branches[cur_cond_line]) >= 2
-        ):
-            # Stop collecting branches after the primary COBOL IF condition's 2 outcomes
-            cond_if_seen = False
+                        if cur_stmt_key is not None:
+                            stmt_lines[cur_stmt_key] = max(
+                                stmt_lines[cur_stmt_key], exec_cnt
+                            )
+
+                        if (
+                            cur_cond_line is not None
+                            and not cond_if_seen
+                            and "if (" in code
+                        ):
+                            cond_if_seen = True
+                        elif (
+                            cur_cond_line is not None
+                            and cond_if_seen
+                            and len(branches[cur_cond_line]) >= 2
+                        ):
+                            cond_if_seen = False
 
     fn_total = len(entries)
     fn_hit = sum(1 for v in entries.values() if v > 0)
@@ -277,9 +365,8 @@ def parse_cobol_gcov(gcov_file, label):
 
     br_total = 0
     br_hit = 0
-    missed_br = []
+    missed_br: list[tuple[int, int]] = []
     for cob_line, taken_list in sorted(branches.items()):
-        # A COBOL IF statement has 2 logical branches (true and false)
         outcomes = taken_list[:2] if len(taken_list) >= 2 else taken_list
         br_total += len(outcomes)
         for idx, cnt in enumerate(outcomes):
@@ -305,10 +392,17 @@ def parse_cobol_gcov(gcov_file, label):
     }
 
 
-def main():
-    """CLI entry point for real execution-based COBOL coverage verification."""
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point for real execution-based COBOL coverage verification.
+
+    Args:
+        argv: Optional command-line argument vector (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        ``int(CormPyError.OK)`` on 100.0% coverage, non-zero :class:`CormPyError` otherwise.
+    """
     parser = argparse.ArgumentParser(
-        description="Verify 100% COBOL wrapper function, line, and branch coverage + 10-era matrix."
+        description="Verify 100%% COBOL wrapper function, line, and branch coverage + 10-era matrix."
     )
     parser.add_argument("--root", default=".", help="Repository root directory")
     parser.add_argument(
@@ -316,7 +410,7 @@ def main():
         default="build",
         help="CMake build directory containing libcobol_orm_ffi",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     root = Path(args.root).resolve()
 
     ffi_lib = find_ffi_library(root, root / args.build_dir)
@@ -325,7 +419,7 @@ def main():
             "FAIL: libcobol_orm_ffi shared library not found; build the project first.",
             file=sys.stderr,
         )
-        return 1
+        return int(CormPyError.MISSING_FFI_LIBRARY)
 
     cobc_inc = find_cobc_inc_dir()
     era_dirs = [
@@ -349,7 +443,7 @@ def main():
                 f"FAIL: missing COBOL standard era directory 'cobol/era/{e}'",
                 file=sys.stderr,
             )
-        return 1
+        return int(CormPyError.MISSING_COBOL_ERA)
 
     targets = [
         (
@@ -368,51 +462,55 @@ def main():
 
     failed = False
     tot_fn_hit = tot_fn = tot_ln_hit = tot_ln = tot_br_hit = tot_br = 0
-    for mode, lib_rel, test_rel, cpy_dir in targets:
-        res = measure_cobol_lib(
-            root, mode, lib_rel, test_rel, cpy_dir, ffi_lib, cobc_inc
-        )
-        tot_fn_hit += res["fn_hit"]
-        tot_fn += res["fn_total"]
-        tot_ln_hit += res["line_hit"]
-        tot_ln += res["line_total"]
-        tot_br_hit += res["br_hit"]
-        tot_br += res["br_total"]
+    try:
+        for mode, lib_rel, test_rel, cpy_dir in targets:
+            res = measure_cobol_lib(
+                root, mode, lib_rel, test_rel, cpy_dir, ffi_lib, cobc_inc
+            )
+            tot_fn_hit += res["fn_hit"]
+            tot_fn += res["fn_total"]
+            tot_ln_hit += res["line_hit"]
+            tot_ln += res["line_total"]
+            tot_br_hit += res["br_hit"]
+            tot_br += res["br_total"]
 
-        print(
-            f"[{mode}] {res['label']}: "
-            f"functions {res['fn_hit']}/{res['fn_total']}, "
-            f"lines {res['line_hit']}/{res['line_total']}, "
-            f"branches {res['br_hit']}/{res['br_total']}"
-        )
-        if res["missed_fn"] or res["missed_lines"] or res["missed_br"]:
-            failed = True
-            for fn in res["missed_fn"]:
-                print(
-                    f"  FAIL: uncovered PROGRAM-ID '{fn}' in {res['label']}",
-                    file=sys.stderr,
-                )
-            for ln, kind in res["missed_lines"]:
-                print(
-                    f"  FAIL: uncovered COBOL line {ln} ({kind}) in {res['label']}",
-                    file=sys.stderr,
-                )
-            for ln, bidx in res["missed_br"]:
-                print(
-                    f"  FAIL: uncovered COBOL branch {bidx} at line {ln} in {res['label']}",
-                    file=sys.stderr,
-                )
+            print(
+                f"[{mode}] {res['label']}: "
+                f"functions {res['fn_hit']}/{res['fn_total']}, "
+                f"lines {res['line_hit']}/{res['line_total']}, "
+                f"branches {res['br_hit']}/{res['br_total']}"
+            )
+            if res["missed_fn"] or res["missed_lines"] or res["missed_br"]:
+                failed = True
+                for fn in res["missed_fn"]:
+                    print(
+                        f"  FAIL: uncovered PROGRAM-ID '{fn}' in {res['label']}",
+                        file=sys.stderr,
+                    )
+                for ln, kind in res["missed_lines"]:
+                    print(
+                        f"  FAIL: uncovered COBOL line {ln} ({kind}) in {res['label']}",
+                        file=sys.stderr,
+                    )
+                for ln, bidx in res["missed_br"]:
+                    print(
+                        f"  FAIL: uncovered COBOL branch {bidx} at line {ln} in {res['label']}",
+                        file=sys.stderr,
+                    )
+    except CormPyException as exc:
+        print(f"FAIL: {exc.detail}", file=sys.stderr)
+        return int(exc.code)
 
     if failed or tot_fn == 0 or tot_ln == 0 or tot_br == 0:
-        return 1
+        return int(CormPyError.COVERAGE_BELOW_100)
 
     print(
         f"OK: 100.0% COBOL coverage — functions {tot_fn_hit}/{tot_fn}, "
         f"lines {tot_ln_hit}/{tot_ln}, branches {tot_br_hit}/{tot_br}, "
         f"and {len(era_dirs)}/{len(era_dirs)} COBOL standards (COBOL-60..COBOL-2023)."
     )
-    return 0
+    return int(CormPyError.OK)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     sys.exit(main())

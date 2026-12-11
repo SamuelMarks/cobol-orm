@@ -2330,9 +2330,10 @@ TEST test_branch_and_mock_vtable_coverage(void) {
 
       /* Exercise str_eq_ci eq3 (sql_name distinct from cobol_name & c_name) */
       {
+        static char other_c_name[] = "other_c";
         char *orig_c = dcpy->elem_fields[1]->c_name;
         ((c_orm_cobol_field_t *)(size_t)dcpy->elem_fields[1])->c_name =
-            (char *)(size_t)"other_c";
+            other_c_name;
         ASSERT_EQ(COBOL_ORM_OK, cobol_orm_cpy_set_pk(dcpy, "D_PK", 4));
         ((c_orm_cobol_field_t *)(size_t)dcpy->elem_fields[1])->c_name = orig_c;
       }

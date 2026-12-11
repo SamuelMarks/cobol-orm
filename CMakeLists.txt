@@ -55,10 +55,15 @@ set(C_CDD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(C_FS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(C_FS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 
-# Consume ../c-orm when present locally, else fallback to FetchContent
+# Consume ../c-orm (or COBOL_ORM_C_ORM_DIR env / ../../c-orm fallback) when present locally, else fallback to FetchContent
 set(COBOL_ORM_C_ORM_DIR "" CACHE PATH "Optional local path to c-orm repository")
-if(NOT COBOL_ORM_C_ORM_DIR AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../c-orm/CMakeLists.txt")
+if(NOT COBOL_ORM_C_ORM_DIR AND DEFINED ENV{COBOL_ORM_C_ORM_DIR} AND EXISTS "$ENV{COBOL_ORM_C_ORM_DIR}/CMakeLists.txt")
+  set(COBOL_ORM_C_ORM_DIR "$ENV{COBOL_ORM_C_ORM_DIR}")
+elseif(NOT COBOL_ORM_C_ORM_DIR AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../c-orm/CMakeLists.txt")
   set(COBOL_ORM_C_ORM_DIR "${CMAKE_CURRENT_LIST_DIR}/../c-orm")
+elseif(NOT COBOL_ORM_C_ORM_DIR AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../c-orm/CMakeLists.txt")
+  get_filename_component(_corm_local_real "${CMAKE_CURRENT_LIST_DIR}/../../c-orm" REALPATH)
+  set(COBOL_ORM_C_ORM_DIR "${_corm_local_real}")
 endif()
 
 if(COBOL_ORM_C_ORM_DIR AND EXISTS "${COBOL_ORM_C_ORM_DIR}/CMakeLists.txt")
@@ -185,7 +190,7 @@ if(GnuCOBOL_FOUND)
   if(COBOL_ORM_BUILD_FREE)
     add_custom_command(
       OUTPUT "${_cobol_mod_dir}/cobol_orm_lib_free.o"
-      COMMAND "${GNUCOBOL_COBC_EXECUTABLE}" -c -free -Wall -Wextra -Werror
+      COMMAND ${GNUCOBOL_COBC_ENV_PREFIX} "${GNUCOBOL_COBC_EXECUTABLE}" -c -free -Wall -Wextra -Werror
         -I "${CMAKE_CURRENT_SOURCE_DIR}/copybooks/free"
         -I "${CMAKE_CURRENT_SOURCE_DIR}/generated/free"
         -o "${_cobol_mod_dir}/cobol_orm_lib_free.o"
@@ -200,7 +205,7 @@ if(GnuCOBOL_FOUND)
   if(COBOL_ORM_BUILD_FIXED)
     add_custom_command(
       OUTPUT "${_cobol_mod_dir}/cobol_orm_lib_fixed.o"
-      COMMAND "${GNUCOBOL_COBC_EXECUTABLE}" -c -fixed -Wall -Wextra -Werror
+      COMMAND ${GNUCOBOL_COBC_ENV_PREFIX} "${GNUCOBOL_COBC_EXECUTABLE}" -c -fixed -Wall -Wextra -Werror
         -I "${CMAKE_CURRENT_SOURCE_DIR}/copybooks/fixed"
         -I "${CMAKE_CURRENT_SOURCE_DIR}/generated/fixed"
         -o "${_cobol_mod_dir}/cobol_orm_lib_fixed.o"
@@ -241,7 +246,7 @@ if(COBOL_ORM_BUILD_TESTS)
 
     # Helper macro to compile & register a GnuCOBOL executable test linked to cobol_orm_ffi
     macro(cobol_orm_add_cobol_test TEST_NAME SRC_FILE STD_FLAG FMT_FLAG WARN_FLAGS INC_DIR EXTRA_OBJ PASS_REGEX)
-      set(_out_bin "${_cobol_test_bin_dir}/${TEST_NAME}")
+      set(_out_bin "${_cobol_test_bin_dir}/${TEST_NAME}${CMAKE_EXECUTABLE_SUFFIX}")
       set(_cobc_args -x ${FMT_FLAG} ${WARN_FLAGS})
       if(NOT "${STD_FLAG}" STREQUAL "")
         list(APPEND _cobc_args "${STD_FLAG}")
@@ -254,10 +259,19 @@ if(COBOL_ORM_BUILD_TESTS)
       if(NOT "${EXTRA_OBJ}" STREQUAL "")
         list(APPEND _cobc_args "${EXTRA_OBJ}")
       endif()
-      if(APPLE OR WIN32)
+      if(APPLE)
         list(APPEND _cobc_args
           "$<TARGET_FILE:cobol_orm_ffi>"
           "-Q" "-Wl,-rpath,$<TARGET_FILE_DIR:cobol_orm_ffi>"
+        )
+      elseif(MINGW)
+        list(APPEND _cobc_args
+          -L "$<TARGET_LINKER_FILE_DIR:cobol_orm_ffi>"
+          -lcobol_orm_ffi
+        )
+      elseif(WIN32)
+        list(APPEND _cobc_args
+          "$<TARGET_LINKER_FILE:cobol_orm_ffi>"
         )
       else()
         list(APPEND _cobc_args
@@ -274,7 +288,7 @@ if(COBOL_ORM_BUILD_TESTS)
       endif()
       add_custom_command(
         OUTPUT "${_out_bin}"
-        COMMAND "${GNUCOBOL_COBC_EXECUTABLE}" ${_cobc_args}
+        COMMAND ${GNUCOBOL_COBC_ENV_PREFIX} "${GNUCOBOL_COBC_EXECUTABLE}" ${_cobc_args}
         DEPENDS ${_deps}
         COMMENT "Building COBOL test ${TEST_NAME}"
       )
@@ -354,7 +368,7 @@ if(COBOL_ORM_BUILD_TESTS)
     # Enterprise IBM & Micro Focus strict fixed-80 syntax verification gates
     if(COBOL_ORM_BUILD_FIXED)
       add_test(NAME cobol_ibm_strict_syntax
-        COMMAND "${GNUCOBOL_COBC_EXECUTABLE}" -fsyntax-only -fixed -std=ibm-strict -Wall -Wextra -Werror
+        COMMAND ${GNUCOBOL_COBC_ENV_PREFIX} "${GNUCOBOL_COBC_EXECUTABLE}" -fsyntax-only -fixed -std=ibm-strict -Wall -Wextra -Werror
           -I "${CMAKE_CURRENT_SOURCE_DIR}/copybooks/fixed"
           "${CMAKE_CURRENT_SOURCE_DIR}/cobol/fixed/cobol_orm_lib.cbl"
           "${CMAKE_CURRENT_SOURCE_DIR}/tests/cobol/test_e2e_fixed.cbl"
@@ -365,7 +379,7 @@ if(COBOL_ORM_BUILD_TESTS)
           "${CMAKE_CURRENT_SOURCE_DIR}/examples/fixed/mainframe_codecs_and_commarea.cbl"
       )
       add_test(NAME cobol_mf_strict_syntax
-        COMMAND "${GNUCOBOL_COBC_EXECUTABLE}" -fsyntax-only -fixed -std=mf-strict -Wall -Wextra -Werror
+        COMMAND ${GNUCOBOL_COBC_ENV_PREFIX} "${GNUCOBOL_COBC_EXECUTABLE}" -fsyntax-only -fixed -std=mf-strict -Wall -Wextra -Werror
           -I "${CMAKE_CURRENT_SOURCE_DIR}/copybooks/fixed"
           "${CMAKE_CURRENT_SOURCE_DIR}/cobol/fixed/cobol_orm_lib.cbl"
           "${CMAKE_CURRENT_SOURCE_DIR}/tests/cobol/test_e2e_fixed.cbl"

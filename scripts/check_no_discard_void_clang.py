@@ -6,10 +6,13 @@
 via `(void)func(...)` casts or ignored enum-returning call expressions.
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 import sys
-from pathlib import Path
+from typing import Any, Sequence
+
 import clang.cindex
 from clang.cindex import (
     CompilationDatabase,
@@ -20,10 +23,24 @@ from clang.cindex import (
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check_enum_returns_clang import build_parse_args, configure_libclang, gather_files
+from corm_py_error import CormPyError
 
 
-def check_file(filename, base_args, comp_db):
-    """Walk AST of `filename` and report any `(void)` cast of a function call."""
+def check_file(
+    filename: str,
+    base_args: Sequence[str],
+    comp_db: Any,
+) -> int:
+    """Walk AST of ``filename`` and report any ``(void)`` cast of a function call.
+
+    Args:
+        filename: Target C source or header file path.
+        base_args: Fallback compiler flags when no compilation database match exists.
+        comp_db: Optional ``CompilationDatabase`` instance.
+
+    Returns:
+        Count of forbidden ``(void)`` call-discard casts found in ``filename``.
+    """
     idx = clang.cindex.Index.create()
     args = build_parse_args(filename, base_args, comp_db)
     tu = idx.parse(filename, args=args)
@@ -33,25 +50,34 @@ def check_file(filename, base_args, comp_db):
     for cur in tu.cursor.walk_preorder():
         if (
             not cur.location.file
-            or os.path.abspath(cur.location.file.name) != abs_target
+            or os.path.abspath(str(cur.location.file.name)) != abs_target
         ):
             continue
-        if cur.kind == CursorKind.CSTYLE_CAST_EXPR:
-            if cur.type.get_canonical().kind == TypeKind.VOID:
-                for child in cur.walk_preorder():
-                    if child.kind == CursorKind.CALL_EXPR:
-                        print(
-                            f"{filename}:{cur.location.line}:{cur.location.column}: "
-                            f"error: forbidden (void) cast discarding call result '{child.spelling}'",
-                            file=sys.stderr,
-                        )
-                        errors += 1
-                        break
+        if (
+            cur.kind == CursorKind.CSTYLE_CAST_EXPR
+            and cur.type.get_canonical().kind == TypeKind.VOID
+        ):
+            for child in cur.walk_preorder():
+                if child.kind == CursorKind.CALL_EXPR:
+                    print(
+                        f"{filename}:{cur.location.line}:{cur.location.column}: "
+                        f"error: forbidden (void) cast discarding call result '{child.spelling}'",
+                        file=sys.stderr,
+                    )
+                    errors += 1
+                    break
     return errors
 
 
-def main():
-    """CLI entry point for no-discard `(void)` cast verification."""
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point for no-discard ``(void)`` cast verification.
+
+    Args:
+        argv: Optional command-line argument vector (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        ``int(CormPyError.OK)`` on zero violations, non-zero :class:`CormPyError` otherwise.
+    """
     parser = argparse.ArgumentParser(
         description="Forbid (void) return-value discards via libclang."
     )
@@ -66,10 +92,10 @@ def main():
     parser.add_argument(
         "--no-default-exceptions", action="store_true", help="Include test files"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     configure_libclang(args.libclang_path)
-    comp_db = None
+    comp_db: Any = None
     if args.build_dir:
         try:
             comp_db = CompilationDatabase.fromDirectory(args.build_dir)
@@ -78,7 +104,7 @@ def main():
                 f"Error loading compile_commands.json from {args.build_dir}: {exc}",
                 file=sys.stderr,
             )
-            return 1
+            return int(CormPyError.COMPILATION_DB_ERROR)
 
     files = gather_files(args.paths, args.exclude_files, not args.no_default_exceptions)
     total = 0
@@ -86,8 +112,9 @@ def main():
         total += check_file(f, ["-x", "c", "-std=c90"], comp_db)
     if total == 0:
         print(f"OK: {len(files)} C files passed no-discard (void) cast check.")
-    return 1 if total > 0 else 0
+        return int(CormPyError.OK)
+    return int(CormPyError.AST_LINT_FAILED)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     sys.exit(main())

@@ -6,7 +6,7 @@ This document describes the complete layered architecture, Foreign Function Inte
 
 ## 1. System Overview (4-Layer Architecture)
 
-`cobol-orm` bridges the strict ISO C89 relational ORM engine ([`c-orm`](../c-orm)) to all ten historical and modern COBOL standards via a reproducible, zero-drift [`cdd-c`](../cdd-c) code generation pipeline and a strongly-typed C89 FFI facade.
+`cobol-orm` bridges the strict ISO C89 relational ORM engine ([`c-orm`](https://github.com/SamuelMarks/c-orm)) to all ten historical and modern COBOL standards via a reproducible, zero-drift [`cdd-c`](https://github.com/SamuelMarks/cdd-c) code generation pipeline and a strongly-typed C89 FFI facade.
 
 ```mermaid
 flowchart TB

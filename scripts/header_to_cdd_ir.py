@@ -6,39 +6,19 @@
 normalized FFI IR JSON schema for consumption by `cdd-c bind -l cobol`.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
 import re
 import sys
-from clang.cindex import Config, CursorKind, Index, TypeKind
+from typing import Any, Sequence
 
+from clang.cindex import Config, CursorKind, Index, Type, TypeKind
 
-def configure_libclang():
-    """Locate libclang shared library across macOS, Linux, and custom envs."""
-    candidates = []
-    if os.environ.get("LIBCLANG_PATH"):
-        candidates.append(os.environ["LIBCLANG_PATH"])
-    candidates.extend(
-        [
-            "/Library/Developer/CommandLineTools/usr/lib/libclang.dylib",
-            "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang.dylib",
-            "/opt/homebrew/opt/llvm/lib/libclang.dylib",
-            "/usr/local/opt/llvm/lib/libclang.dylib",
-            "/usr/lib/llvm-18/lib/libclang.so",
-            "/usr/lib/llvm-17/lib/libclang.so",
-            "/usr/lib/x86_64-linux-gnu/libclang-18.so.1",
-            "/usr/lib/x86_64-linux-gnu/libclang.so",
-        ]
-    )
-    for cand in candidates:
-        if os.path.isfile(cand):
-            Config.set_library_file(cand)
-            return
-        if os.path.isdir(cand):
-            Config.set_library_path(cand)
-            return
-
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from corm_py_error import CormPyError
 
 # cdd_ffi_node_kind_t
 NODE_STRUCT = 0
@@ -77,11 +57,59 @@ MACRO_INT = 1
 MACRO_STRING = 3
 
 
-def clean_doc(raw_comment):
-    """Strip C Doxygen comment delimiters into clean multi-line prose."""
+def configure_libclang(candidates_override: Sequence[str] | None = None) -> None:
+    """Locate and bind libclang shared library across macOS, Linux, and custom envs.
+
+    Args:
+        candidates_override: Optional explicit candidate file/directory paths to test
+            instead of the default system search list.
+    """
+    try:
+        _ = Config().lib
+        if candidates_override is None:
+            return
+    except Exception:
+        pass
+
+    candidates: list[str] = []
+    if candidates_override is not None:
+        candidates.extend(candidates_override)
+    else:
+        if os.environ.get("LIBCLANG_PATH"):
+            candidates.append(os.environ["LIBCLANG_PATH"])
+        candidates.extend(
+            [
+                "/Library/Developer/CommandLineTools/usr/lib/libclang.dylib",
+                "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang.dylib",
+                "/opt/homebrew/opt/llvm/lib/libclang.dylib",
+                "/usr/local/opt/llvm/lib/libclang.dylib",
+                "/usr/lib/llvm-18/lib/libclang.so",
+                "/usr/lib/llvm-17/lib/libclang.so",
+                "/usr/lib/x86_64-linux-gnu/libclang-18.so.1",
+                "/usr/lib/x86_64-linux-gnu/libclang.so",
+            ]
+        )
+    for cand in candidates:
+        if os.path.isfile(cand):
+            Config.set_library_file(cand)
+            return
+        if os.path.isdir(cand):
+            Config.set_library_path(cand)
+            return
+
+
+def clean_doc(raw_comment: str | None) -> str | None:
+    """Strip C Doxygen comment delimiters into clean multi-line prose.
+
+    Args:
+        raw_comment: Raw C comment string retrieved from a ``libclang`` cursor.
+
+    Returns:
+        Normalized multi-line prose string, or ``None`` when empty/absent.
+    """
     if not raw_comment:
         return None
-    lines = []
+    lines: list[str] = []
     for line in raw_comment.splitlines():
         s = line.strip()
         if s.startswith("/**<"):
@@ -98,8 +126,19 @@ def clean_doc(raw_comment):
     return "\n".join(lines) if lines else None
 
 
-def map_clang_type(ctype, known_structs, known_enums):
-    """Map a libclang Type into a cdd_ffi_type_t dictionary."""
+def map_clang_type(
+    ctype: Type, known_structs: set[str], known_enums: set[str]
+) -> dict[str, Any]:
+    """Map a ``libclang`` ``Type`` into a ``cdd_ffi_type_t`` dictionary.
+
+    Args:
+        ctype: Source ``libclang`` ``Type`` object.
+        known_structs: Set of struct identifiers declared in the target headers.
+        known_enums: Set of enum identifiers declared in the target headers.
+
+    Returns:
+        Normalized ``cdd_ffi_type_t`` dictionary representation.
+    """
     pointer_depth = 0
     array_size = 0
     is_const = 0
@@ -116,12 +155,12 @@ def map_clang_type(ctype, known_structs, known_enums):
     if t.is_const_qualified():
         is_const = 1
 
-    # Unwrap typedefs while honoring named enums/structs and fixed-width ints
     canon = t.get_canonical()
-    decl_name = t.get_declaration().spelling if t.get_declaration() else ""
+    decl = t.get_declaration()
+    decl_name = str(decl.spelling) if decl else ""
 
     if canon.kind == TypeKind.ENUM:
-        enum_name = decl_name or canon.get_declaration().spelling
+        enum_name = decl_name or str(canon.get_declaration().spelling)
         return {
             "kind": KIND_ENUM_REF if enum_name in known_enums else KIND_INT32,
             "is_const": is_const,
@@ -131,7 +170,7 @@ def map_clang_type(ctype, known_structs, known_enums):
         }
 
     if canon.kind == TypeKind.RECORD:
-        rec_name = canon.get_declaration().spelling or decl_name
+        rec_name = str(canon.get_declaration().spelling) or decl_name
         if rec_name in known_structs:
             return {
                 "kind": KIND_STRUCT_REF,
@@ -167,8 +206,6 @@ def map_clang_type(ctype, known_structs, known_enums):
     }
     ffi_kind = kind_map.get(canon.kind, KIND_OPAQUE_PTR)
 
-    # Note: for `const char *` input buffers that take explicit `len` parameter,
-    # treat as raw pointer unless single-string; keep pointer_depth intact.
     return {
         "kind": ffi_kind,
         "is_const": is_const,
@@ -177,9 +214,16 @@ def map_clang_type(ctype, known_structs, known_enums):
     }
 
 
-def extract_param_intents(raw_doc):
-    """Parse @param[in|out|inout] annotations from a function docstring."""
-    intents = {}
+def extract_param_intents(raw_doc: str | None) -> dict[str, int]:
+    """Parse ``@param[in|out|in,out]`` annotations from a function docstring.
+
+    Args:
+        raw_doc: Raw Doxygen comment attached to a C function declaration.
+
+    Returns:
+        Dictionary mapping parameter names to ``INTENT_*`` integer constants.
+    """
+    intents: dict[str, int] = {}
     if not raw_doc:
         return intents
     for m in re.finditer(
@@ -195,8 +239,32 @@ def extract_param_intents(raw_doc):
     return intents
 
 
-def extract_ir(header_path, include_dir):
-    """Extract normalized cdd-c FFI IR dictionary from cobol-orm headers."""
+def is_target_cursor(cur: Any, inc_abs: str) -> bool:
+    """Determine whether ``cur`` originates inside the target ``inc_abs`` directory.
+
+    Args:
+        cur: ``libclang`` AST cursor node.
+        inc_abs: Normalized absolute path to the target header directory.
+
+    Returns:
+        ``True`` if ``cur`` has a source file inside ``inc_abs``, else ``False``.
+    """
+    if not cur.location.file:
+        return False
+    fpath = os.path.abspath(str(cur.location.file.name))
+    return fpath.startswith(inc_abs)
+
+
+def extract_ir(header_path: str, include_dir: str) -> dict[str, list[dict[str, Any]]]:
+    """Extract normalized ``cdd-c`` FFI IR dictionary from ``cobol-orm`` headers.
+
+    Args:
+        header_path: Path to the umbrella C89 FFI header (``cobol_orm_ffi.h``).
+        include_dir: Header include root directory path.
+
+    Returns:
+        Dictionary containing the ordered ``"nodes"`` FFI IR list.
+    """
     configure_libclang()
     idx = Index.create()
     tu = idx.parse(
@@ -205,14 +273,13 @@ def extract_ir(header_path, include_dir):
     )
     inc_abs = os.path.abspath(include_dir)
 
-    nodes = []
-    known_structs = set()
-    known_enums = set()
-    seen_funcs = set()
-    seen_structs = set()
-    seen_enums = set()
+    nodes: list[dict[str, Any]] = []
+    known_structs: set[str] = set()
+    known_enums: set[str] = set()
+    seen_funcs: set[str] = set()
+    seen_structs: set[str] = set()
+    seen_enums: set[str] = set()
 
-    # Pass 0: emit key integer/string macro constants from headers
     macro_defs = [
         (
             "COBOL_ORM_DECIMAL_MAX_DIGITS",
@@ -257,134 +324,108 @@ def extract_ir(header_path, include_dir):
             }
         )
 
-    # Pass 1: collect enums and structs defined in include_dir
     for cur in tu.cursor.get_children():
-        if not cur.location.file:
-            continue
-        fpath = os.path.abspath(cur.location.file.name)
-        if not fpath.startswith(inc_abs):
-            continue
-
-        if cur.kind == CursorKind.ENUM_DECL and cur.is_definition():
-            ename = cur.spelling
-            if not ename or ename in seen_enums:
-                continue
-            seen_enums.add(ename)
-            known_enums.add(ename)
-            variants = []
-            for child in cur.get_children():
-                if child.kind == CursorKind.ENUM_CONSTANT_DECL:
-                    vstr = str(child.enum_value)
-                    variants.append(
+        if is_target_cursor(cur, inc_abs):
+            if cur.kind == CursorKind.ENUM_DECL and cur.is_definition():
+                ename = "" if cur.is_anonymous() else str(cur.spelling)
+                if ename and ename not in seen_enums:
+                    seen_enums.add(ename)
+                    known_enums.add(ename)
+                    variants: list[dict[str, Any]] = []
+                    for child in cur.get_children():
+                        if child.kind == CursorKind.ENUM_CONSTANT_DECL:
+                            vstr = str(child.enum_value)
+                            variants.append(
+                                {
+                                    "name": str(child.spelling),
+                                    "value": vstr,
+                                    "doc": clean_doc(child.raw_comment),
+                                    "raw_spelling": vstr,
+                                }
+                            )
+                    nodes.append(
                         {
-                            "name": child.spelling,
-                            "value": vstr,
-                            "doc": clean_doc(child.raw_comment),
-                            "raw_spelling": vstr,
+                            "kind": NODE_ENUM,
+                            "name": ename,
+                            "doc": clean_doc(cur.raw_comment),
+                            "variants": variants,
                         }
                     )
-            nodes.append(
-                {
-                    "kind": NODE_ENUM,
-                    "name": ename,
-                    "doc": clean_doc(cur.raw_comment),
-                    "variants": variants,
-                }
-            )
 
-        elif cur.kind == CursorKind.STRUCT_DECL:
-            sname = cur.spelling
-            if not sname or sname in seen_structs:
-                continue
-            if cur.is_definition():
-                seen_structs.add(sname)
-                known_structs.add(sname)
-                fields = []
-                for fld in cur.get_children():
-                    if fld.kind == CursorKind.FIELD_DECL:
-                        fields.append(
-                            {
-                                "name": fld.spelling,
-                                "doc": clean_doc(fld.raw_comment),
-                                "type": map_clang_type(
-                                    fld.type, known_structs, known_enums
-                                ),
-                                "intent": INTENT_UNKNOWN,
-                            }
-                        )
-                nodes.append(
-                    {
-                        "kind": NODE_STRUCT,
-                        "name": sname,
-                        "doc": clean_doc(cur.raw_comment),
-                        "fields": fields,
-                    }
-                )
-            else:
-                # Forward-declared opaque handle struct
-                seen_structs.add(sname)
-                known_structs.add(sname)
-                nodes.append(
-                    {
-                        "kind": NODE_STRUCT,
-                        "name": sname,
-                        "doc": clean_doc(cur.raw_comment),
-                        "fields": [],
-                    }
-                )
+            elif cur.kind == CursorKind.STRUCT_DECL:
+                sname = str(cur.spelling)
+                if sname and sname not in seen_structs:
+                    seen_structs.add(sname)
+                    known_structs.add(sname)
+                    fields: list[dict[str, Any]] = []
+                    if cur.is_definition():
+                        for fld in cur.get_children():
+                            if fld.kind == CursorKind.FIELD_DECL:
+                                fields.append(
+                                    {
+                                        "name": str(fld.spelling),
+                                        "doc": clean_doc(fld.raw_comment),
+                                        "type": map_clang_type(
+                                            fld.type, known_structs, known_enums
+                                        ),
+                                        "intent": INTENT_UNKNOWN,
+                                    }
+                                )
+                    nodes.append(
+                        {
+                            "kind": NODE_STRUCT,
+                            "name": sname,
+                            "doc": clean_doc(cur.raw_comment),
+                            "fields": fields,
+                        }
+                    )
 
-    # Pass 2: collect all public exported functions
     for cur in tu.cursor.get_children():
-        if not cur.location.file:
-            continue
-        fpath = os.path.abspath(cur.location.file.name)
-        if not fpath.startswith(inc_abs):
-            continue
-
-        if cur.kind == CursorKind.FUNCTION_DECL:
-            fname = cur.spelling
-            if not fname.startswith("cobol_orm_") or fname in seen_funcs:
-                continue
-            seen_funcs.add(fname)
-            intents = extract_param_intents(cur.raw_comment)
-            params = []
-            for arg in cur.get_arguments():
-                aname = arg.spelling or f"arg_{len(params)}"
-                atype = map_clang_type(arg.type, known_structs, known_enums)
-                # Explicit-length char buffers must be passed as raw pointer
-                # rather than cdd-c's 256-byte NUL-terminated cstr shorthand
-                # when pointer_depth == 1 and kind == INT8 with is_const.
-                # Keep `is_const` only if we want automatic PIC X(256) trim;
-                # clear intent to UNKNOWN for raw pointer buffers with length.
-                pintent = intents.get(aname, INTENT_UNKNOWN)
-                if atype["kind"] == KIND_INT8 and atype["pointer_depth"] == 1:
-                    atype["kind"] = KIND_VOID
-                    atype["is_const"] = 0
-                    pintent = INTENT_UNKNOWN
-                params.append(
+        if is_target_cursor(cur, inc_abs) and cur.kind == CursorKind.FUNCTION_DECL:
+            fname = str(cur.spelling)
+            if fname.startswith("cobol_orm_") and fname not in seen_funcs:
+                seen_funcs.add(fname)
+                intents = extract_param_intents(cur.raw_comment)
+                params: list[dict[str, Any]] = []
+                for arg in cur.get_arguments():
+                    aname = str(arg.spelling) or f"arg_{len(params)}"
+                    atype = map_clang_type(arg.type, known_structs, known_enums)
+                    pintent = intents.get(aname, INTENT_UNKNOWN)
+                    if atype["kind"] == KIND_INT8 and atype["pointer_depth"] == 1:
+                        atype["kind"] = KIND_VOID
+                        atype["is_const"] = 0
+                        pintent = INTENT_UNKNOWN
+                    params.append(
+                        {
+                            "name": aname,
+                            "type": atype,
+                            "intent": pintent,
+                        }
+                    )
+                nodes.append(
                     {
-                        "name": aname,
-                        "type": atype,
-                        "intent": pintent,
+                        "kind": NODE_FUNCTION,
+                        "name": fname,
+                        "doc": clean_doc(cur.raw_comment),
+                        "return_or_base_type": map_clang_type(
+                            cur.result_type, known_structs, known_enums
+                        ),
+                        "fields": params,
                     }
                 )
-            nodes.append(
-                {
-                    "kind": NODE_FUNCTION,
-                    "name": fname,
-                    "doc": clean_doc(cur.raw_comment),
-                    "return_or_base_type": map_clang_type(
-                        cur.result_type, known_structs, known_enums
-                    ),
-                    "fields": params,
-                }
-            )
 
     return {"nodes": nodes}
 
 
-def main():
-    """CLI entry point for header_to_cdd_ir.py."""
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point for ``header_to_cdd_ir.py``.
+
+    Args:
+        argv: Optional command-line argument vector (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        ``int(CormPyError.OK)`` on successful IR JSON emission.
+    """
     parser = argparse.ArgumentParser(
         description="Extract cdd-c FFI IR JSON from C89 headers."
     )
@@ -395,15 +436,15 @@ def main():
     parser.add_argument(
         "-o", "--output", required=True, help="Output IR JSON file path"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     ir = extract_ir(args.input, args.include_dir)
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     with open(args.output, "w", encoding="utf-8") as fp:
         json.dump(ir, fp, indent=2)
         fp.write("\n")
-    return 0
+    return int(CormPyError.OK)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     sys.exit(main())

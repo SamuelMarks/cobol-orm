@@ -6,6 +6,8 @@
 functions and function pointers in cobol-orm using libclang.
 """
 
+from __future__ import annotations
+
 import argparse
 import fnmatch
 import glob
@@ -13,6 +15,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, Sequence
+
 import clang.cindex
 from clang.cindex import (
     CompilationDatabase,
@@ -21,31 +25,49 @@ from clang.cindex import (
     TypeKind,
 )
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from corm_py_error import CormPyError
+
 EXEMPT_FUNCTIONS = {"cdd_cobol_str_to_pic_x"}
 
+DEFAULT_LIBCLANG_PATTERNS = (
+    "/Library/Developer/CommandLineTools/usr/lib/libclang*.dylib",
+    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang*.dylib",
+    "/opt/homebrew/opt/llvm/lib/libclang*.dylib",
+    "/usr/local/opt/llvm/lib/libclang*.dylib",
+    "/usr/lib/llvm-*/lib/libclang*.so*",
+    "/usr/lib/x86_64-linux-gnu/libclang*.so*",
+    "/usr/lib/aarch64-linux-gnu/libclang*.so*",
+)
 
-def configure_libclang(explicit_path=None):
-    """Locate and bind libclang across macOS, Linux, and Windows."""
+
+def configure_libclang(
+    explicit_path: str | None = None,
+    patterns_override: Sequence[str] | None = None,
+) -> None:
+    """Locate and bind ``libclang`` across macOS, Linux, and Windows.
+
+    Args:
+        explicit_path: Optional explicit file or directory path to ``libclang``.
+        patterns_override: Optional glob pattern list overriding default search paths.
+    """
     if explicit_path:
         if os.path.isdir(explicit_path):
             clang.cindex.Config.set_library_path(explicit_path)
         else:
             clang.cindex.Config.set_library_file(explicit_path)
         return
-    try:
-        _ = clang.cindex.Config().lib
-        return
-    except Exception:
-        pass
-    patterns = [
-        "/Library/Developer/CommandLineTools/usr/lib/libclang*.dylib",
-        "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang*.dylib",
-        "/opt/homebrew/opt/llvm/lib/libclang*.dylib",
-        "/usr/local/opt/llvm/lib/libclang*.dylib",
-        "/usr/lib/llvm-*/lib/libclang*.so*",
-        "/usr/lib/x86_64-linux-gnu/libclang*.so*",
-        "/usr/lib/aarch64-linux-gnu/libclang*.so*",
-    ]
+    if patterns_override is None:
+        try:
+            _ = clang.cindex.Config().lib
+            return
+        except Exception:
+            pass
+    patterns = (
+        patterns_override
+        if patterns_override is not None
+        else DEFAULT_LIBCLANG_PATTERNS
+    )
     for pat in patterns:
         for cand in glob.glob(pat):
             if "libclang-cpp" in cand or not os.path.isfile(cand):
@@ -58,8 +80,21 @@ def configure_libclang(explicit_path=None):
                 continue
 
 
-def should_exclude(filepath, exclude_patterns, use_default_exceptions):
-    """Determine whether a path should be excluded from enum-return checks."""
+def should_exclude(
+    filepath: str,
+    exclude_patterns: Sequence[str],
+    use_default_exceptions: bool,
+) -> bool:
+    """Determine whether a path should be excluded from enum-return checks.
+
+    Args:
+        filepath: Candidate C source or header file path string.
+        exclude_patterns: User-supplied ``fnmatch`` exclusion globs.
+        use_default_exceptions: When ``True``, skip ``tests``, ``_deps``, and ``generated``.
+
+    Returns:
+        ``True`` if ``filepath`` should be skipped, else ``False``.
+    """
     path = Path(filepath)
     if any(part.startswith("build") or part == ".git" for part in path.parts):
         return True
@@ -76,9 +111,22 @@ def should_exclude(filepath, exclude_patterns, use_default_exceptions):
     return False
 
 
-def gather_files(paths, exclude_patterns, use_default_exceptions):
-    """Gather all C source and header files under the given paths."""
-    found = []
+def gather_files(
+    paths: Sequence[str],
+    exclude_patterns: Sequence[str],
+    use_default_exceptions: bool,
+) -> list[str]:
+    """Gather all non-excluded C source and header files under ``paths``.
+
+    Args:
+        paths: Files or root directories to recursively search for ``*.c`` and ``*.h``.
+        exclude_patterns: ``fnmatch`` exclusion globs.
+        use_default_exceptions: Whether to apply default test/generated exclusions.
+
+    Returns:
+        Sorted unique list of C source/header file paths.
+    """
+    found: list[str] = []
     for raw in paths:
         p = Path(raw)
         if p.is_file():
@@ -87,27 +135,40 @@ def gather_files(paths, exclude_patterns, use_default_exceptions):
             found.extend(str(x) for x in p.rglob("*.c"))
             found.extend(str(x) for x in p.rglob("*.h"))
     return sorted(
-        set(
+        {
             f
             for f in found
             if not should_exclude(f, exclude_patterns, use_default_exceptions)
-        )
+        }
     )
 
 
-def build_parse_args(filename, base_args, comp_db):
-    """Construct libclang compiler arguments for a C source or header file."""
+def build_parse_args(
+    filename: str,
+    base_args: Sequence[str],
+    comp_db: Any,
+) -> list[str]:
+    """Construct ``libclang`` compiler arguments for a C source or header file.
+
+    Args:
+        filename: Target C source or header file path.
+        base_args: Fallback compiler flags when no compilation database match exists.
+        comp_db: Optional ``clang.cindex.CompilationDatabase`` instance.
+
+    Returns:
+        List of compiler flags suitable for ``Index.parse``.
+    """
     args = list(base_args)
-    if comp_db:
+    if comp_db is not None:
         cmds = comp_db.getCompileCommands(os.path.abspath(filename))
         if not cmds and filename.endswith(".h"):
             probe = os.path.abspath("src/cobol_orm_db.c")
             if os.path.isfile(probe):
                 cmds = comp_db.getCompileCommands(probe)
         if cmds:
-            raw_args = list(cmds[0].arguments)[1:]
-            cmd_file = cmds[0].filename
-            filtered = []
+            raw_args = [str(a) for a in list(cmds[0].arguments)[1:]]
+            cmd_file = str(cmds[0].filename)
+            filtered: list[str] = []
             skip = False
             for a in raw_args:
                 if skip:
@@ -149,48 +210,74 @@ def build_parse_args(filename, base_args, comp_db):
             ).strip()
             if sdk and os.path.exists(sdk):
                 args.extend(["-isysroot", sdk])
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             pass
-    for inc in ("include", "src", "../c-orm/include", "build/_deps/c_orm-src/include"):
+    for inc in (
+        "include",
+        "src",
+        "../c-orm/include",
+        "../../c-orm/include",
+        "build/_deps/c_orm-src/include",
+    ):
         if os.path.isdir(inc) and not any(inc in a for a in args):
             args.append(f"-I{inc}")
     return args
 
 
-def check_file(filename, base_args, comp_db, use_default_exceptions):
-    """Parse a C file and verify every function returns an enum."""
+def check_file(
+    filename: str,
+    base_args: Sequence[str],
+    comp_db: Any,
+    use_default_exceptions: bool,
+) -> int:
+    """Parse a C file and verify every declared function returns an enum.
+
+    Args:
+        filename: Target C source or header file path.
+        base_args: Default compiler arguments.
+        comp_db: Optional ``CompilationDatabase`` instance.
+        use_default_exceptions: When ``True``, exempt ``main`` and ``test_*`` functions.
+
+    Returns:
+        Count of non-enum-returning function violations discovered in ``filename``.
+    """
     idx = clang.cindex.Index.create()
     args = build_parse_args(filename, base_args, comp_db)
     tu = idx.parse(filename, args=args)
     abs_target = os.path.abspath(filename)
     errors = 0
     for cur in tu.cursor.walk_preorder():
-        if cur.kind != CursorKind.FUNCTION_DECL:
-            continue
         if (
-            not cur.location.file
-            or os.path.abspath(cur.location.file.name) != abs_target
+            cur.kind == CursorKind.FUNCTION_DECL
+            and cur.location.file
+            and os.path.abspath(str(cur.location.file.name)) == abs_target
         ):
-            continue
-        if cur.spelling in EXEMPT_FUNCTIONS:
-            continue
-        if use_default_exceptions and (
-            cur.spelling == "main" or cur.spelling.startswith("test_")
-        ):
-            continue
-        canon = cur.result_type.get_canonical()
-        if canon.kind != TypeKind.ENUM:
-            print(
-                f"{filename}:{cur.location.line}:{cur.location.column}: "
-                f"error: function '{cur.spelling}' must return an enum (returned '{cur.result_type.spelling}')",
-                file=sys.stderr,
+            spelling = str(cur.spelling)
+            is_exempt = spelling in EXEMPT_FUNCTIONS or (
+                use_default_exceptions
+                and (spelling == "main" or spelling.startswith("test_"))
             )
-            errors += 1
+            if not is_exempt:
+                canon = cur.result_type.get_canonical()
+                if canon.kind != TypeKind.ENUM:
+                    print(
+                        f"{filename}:{cur.location.line}:{cur.location.column}: "
+                        f"error: function '{spelling}' must return an enum (returned '{cur.result_type.spelling}')",
+                        file=sys.stderr,
+                    )
+                    errors += 1
     return errors
 
 
-def main():
-    """CLI entry point for enum-return enforcement."""
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point for enum-return enforcement.
+
+    Args:
+        argv: Optional command-line argument vector (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        ``int(CormPyError.OK)`` on zero violations, non-zero :class:`CormPyError` otherwise.
+    """
     parser = argparse.ArgumentParser(
         description="Enforce enum return types via libclang."
     )
@@ -205,10 +292,10 @@ def main():
     parser.add_argument(
         "--no-default-exceptions", action="store_true", help="Check tests too"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     configure_libclang(args.libclang_path)
-    comp_db = None
+    comp_db: Any = None
     if args.build_dir:
         try:
             comp_db = CompilationDatabase.fromDirectory(args.build_dir)
@@ -217,7 +304,7 @@ def main():
                 f"Error loading compile_commands.json from {args.build_dir}: {exc}",
                 file=sys.stderr,
             )
-            return 1
+            return int(CormPyError.COMPILATION_DB_ERROR)
 
     files = gather_files(args.paths, args.exclude_files, not args.no_default_exceptions)
     total = 0
@@ -227,8 +314,9 @@ def main():
         )
     if total == 0:
         print(f"OK: {len(files)} C files passed enum-return enforcement.")
-    return 1 if total > 0 else 0
+        return int(CormPyError.OK)
+    return int(CormPyError.AST_LINT_FAILED)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     sys.exit(main())

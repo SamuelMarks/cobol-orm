@@ -2,8 +2,32 @@ root = true
 
 [*]
 charset = utf-8
+end_of_line = lf
 insert_final_newline = true
 trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.{c,h}]
+indent_style = space
+indent_size = 2
+max_line_length = 80
+
+[{cobol/fixed/**,copybooks/fixed/**,generated/fixed/**,examples/fixed/**,tests/cobol/test_e2e_fixed.cbl,cobol/era/cobol60/**,cobol/era/cobol61/**,cobol/era/cobol61x/**,cobol/era/cobol65/**,cobol/era/cobol68/**,cobol/era/cobol74/**,cobol/era/cobol85/**,cobol/era/cobol2002/**,copybooks/era/**}]
+indent_style = space
+indent_size = 4
+max_line_length = 72
+trim_trailing_whitespace = true
+
+[{cobol/free/**,copybooks/free/**,generated/free/**,examples/free/**,tests/cobol/test_e2e_free.cbl,cobol/era/cobol2014/**,cobol/era/cobol2023/**}]
+indent_style = space
+indent_size = 4
+max_line_length = 120
+
+[*.py]
+indent_style = space
+indent_size = 4
+max_line_length = 100
 
 [*.{cmd,bat,ps1}]
 end_of_line = crlf

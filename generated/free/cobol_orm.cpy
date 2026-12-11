@@ -654,4 +654,3 @@
       *> | version).
       *> @field DATA2 C ABI item.
           05 DATA2 OCCURS 256 TIMES USAGE BINARY-CHAR SIGNED.
-
