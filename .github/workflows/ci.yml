@@ -172,15 +172,15 @@ jobs:
         if: matrix.cc == 'gcc'
         run: |
           set -euo pipefail
-          INC_ORM=""
+          INC_ORM=()
           if [ -d build/_deps/c_orm-src/include ]; then
-            INC_ORM="-I build/_deps/c_orm-src/include"
+            INC_ORM=(-I build/_deps/c_orm-src/include)
           elif [ -d ../c-orm/include ]; then
-            INC_ORM="-I ../c-orm/include"
+            INC_ORM=(-I ../c-orm/include)
           fi
           cppcheck --enable=warning,style,performance,portability --std=c89 --error-exitcode=1 \
             --inline-suppr --suppress=missingIncludeSystem --suppress=unusedFunction \
-            -I include -I src ${INC_ORM} include src/cobol_orm_*.c
+            -I include -I src "${INC_ORM[@]}" include src/cobol_orm_*.c
           python3 scripts/check_enum_returns_clang.py include src -p build
           python3 scripts/check_no_discard_void_clang.py include src -p build
           python3 scripts/generate_undercovered.py --doc
@@ -286,15 +286,15 @@ jobs:
           cmake -S . -B build-shared -DBUILD_SHARED_LIBS=ON
           cmake --build build-shared --parallel 4
           ctest --test-dir build-shared --output-on-failure
-          INC_ORM=""
+          INC_ORM=()
           if [ -d build/_deps/c_orm-src/include ]; then
-            INC_ORM="-I build/_deps/c_orm-src/include"
+            INC_ORM=(-I build/_deps/c_orm-src/include)
           elif [ -d ../c-orm/include ]; then
-            INC_ORM="-I ../c-orm/include"
+            INC_ORM=(-I ../c-orm/include)
           fi
           cppcheck --enable=warning,style,performance,portability --std=c89 --error-exitcode=1 \
             --inline-suppr --suppress=missingIncludeSystem --suppress=unusedFunction \
-            -I include -I src ${INC_ORM} include src/cobol_orm_*.c
+            -I include -I src "${INC_ORM[@]}" include src/cobol_orm_*.c
           python3 scripts/check_enum_returns_clang.py include src -p build
           python3 scripts/check_no_discard_void_clang.py include src -p build
           python3 scripts/generate_undercovered.py --doc

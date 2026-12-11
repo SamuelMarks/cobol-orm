@@ -384,6 +384,24 @@ def test_clang_enum_returns_and_no_discard_all_branches(
         [str(good_h), str(good_c), "-p", str(bdir)]
     ) == int(CormPyError.OK)
 
+    # Exercise discover_clang_system_args when resource-dir/include exists and when flags already exist
+    fake_res = tmp_path / "clang_res"
+    (fake_res / "include").mkdir(parents=True)
+    monkeypatch.setattr(
+        subprocess,
+        "check_output",
+        lambda *_a, **_kw: str(fake_res) + "\n",
+    )
+    sys_args = check_enum_returns_clang.discover_clang_system_args()
+    assert "-isysroot" in sys_args
+    assert "-idirafter" in sys_args
+    assert (
+        check_enum_returns_clang.discover_clang_system_args(
+            ["-isysroot", "/sdk", "-idirafter", "/inc"]
+        )
+        == []
+    )
+
     # Also test xcrun failure branch on darwin + linux branch
     def raise_os_err(*_a: Any, **_kw: Any) -> str:
         """Raise OSError to exercise xcrun exception handling.

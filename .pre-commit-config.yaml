@@ -72,7 +72,7 @@ repos:
 
       - id: cppcheck
         name: cppcheck (strict C89)
-        entry: bash -c 'INC_ORM=""; if [ -d ../c-orm/include ]; then INC_ORM="-I ../c-orm/include"; elif [ -d ../../c-orm/include ]; then INC_ORM="-I ../../c-orm/include"; elif [ -d build/_deps/c_orm-src/include ]; then INC_ORM="-I build/_deps/c_orm-src/include"; fi; cppcheck --enable=warning,style,performance,portability --std=c89 --error-exitcode=1 --inline-suppr --suppress=missingIncludeSystem --suppress=unusedFunction -I include -I src $INC_ORM include src/cobol_orm_*.c'
+        entry: bash -c 'INC_ORM=(); if [ -d ../c-orm/include ]; then INC_ORM=(-I ../c-orm/include); elif [ -d ../../c-orm/include ]; then INC_ORM=(-I ../../c-orm/include); elif [ -d build/_deps/c_orm-src/include ]; then INC_ORM=(-I build/_deps/c_orm-src/include); fi; cppcheck --enable=warning,style,performance,portability --std=c89 --error-exitcode=1 --inline-suppr --suppress=missingIncludeSystem --suppress=unusedFunction -I include -I src "${INC_ORM[@]}" include src/cobol_orm_*.c'
         language: system
         pass_filenames: false
 

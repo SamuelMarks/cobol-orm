@@ -15,10 +15,11 @@ import re
 import sys
 from typing import Any, Sequence
 
-from clang.cindex import Config, CursorKind, Index, Type, TypeKind
+from clang.cindex import Config, CursorKind, Diagnostic, Index, Type, TypeKind
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from corm_py_error import CormPyError
+from check_enum_returns_clang import discover_clang_system_args
+from corm_py_error import CormPyError, CormPyException
 
 # cdd_ffi_node_kind_t
 NODE_STRUCT = 0
@@ -267,10 +268,20 @@ def extract_ir(header_path: str, include_dir: str) -> dict[str, list[dict[str, A
     """
     configure_libclang()
     idx = Index.create()
+    parse_args = ["-std=c90", f"-I{include_dir}"]
+    parse_args.extend(discover_clang_system_args(parse_args))
     tu = idx.parse(
         header_path,
-        args=["-std=c90", f"-I{include_dir}"],
+        args=parse_args,
     )
+    parse_errors = [
+        str(diag) for diag in tu.diagnostics if diag.severity >= Diagnostic.Error
+    ]
+    if parse_errors:
+        raise CormPyException(
+            CormPyError.AST_LINT_FAILED,
+            "libclang header parse failed:\n" + "\n".join(parse_errors),
+        )
     inc_abs = os.path.abspath(include_dir)
 
     nodes: list[dict[str, Any]] = []
@@ -424,7 +435,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         argv: Optional command-line argument vector (defaults to ``sys.argv[1:]``).
 
     Returns:
-        ``int(CormPyError.OK)`` on successful IR JSON emission.
+        ``int(CormPyError.OK)`` on successful IR JSON emission, or non-zero
+        :class:`CormPyError` when header parsing reports compiler errors.
     """
     parser = argparse.ArgumentParser(
         description="Extract cdd-c FFI IR JSON from C89 headers."
@@ -438,7 +450,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    ir = extract_ir(args.input, args.include_dir)
+    try:
+        ir = extract_ir(args.input, args.include_dir)
+    except CormPyException as exc:
+        print(f"ERROR: {exc.detail}", file=sys.stderr)
+        return int(exc.code)
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     with open(args.output, "w", encoding="utf-8") as fp:
         json.dump(ir, fp, indent=2)

@@ -352,6 +352,9 @@ def test_header_to_cdd_ir_all_branches(
     hdr = inc_dir / "sample_ffi.h"
     hdr.write_text(
         f'#include "{(ext_dir / "ext.h").as_posix()}"\n'
+        '#pragma message("benign non-error diagnostic")\n'
+        "#include <stddef.h>\n"
+        "#include <stdint.h>\n"
         "/** @brief Known status enum. */\n"
         "typedef enum __attribute__((packed)) sample_err {\n"
         "  /**< Ok variant */\n"
@@ -364,6 +367,8 @@ def test_header_to_cdd_ir_all_branches(
         "/** @brief Defined struct. */\n"
         "struct sample_rec {\n"
         "  struct nested_tag { int nz; };\n"
+        "  uint8_t u8_val;\n"
+        "  uint32_t u32_val;\n"
         "  int arr[4];\n"
         "  long lval;\n"
         "  unsigned long ulval;\n"
@@ -406,3 +411,14 @@ def test_header_to_cdd_ir_all_branches(
     assert "cobol_orm_sample_fn" in names
     assert "helper_ignored" not in names
     assert os.path.isfile(out_json)
+
+    # Verify parse errors in headers fail fast instead of degrading types to int
+    broken_hdr = inc_dir / "broken_ffi.h"
+    broken_hdr.write_text(
+        '#include "nonexistent_missing_header_xyz.h"\n', encoding="utf-8"
+    )
+    broken_out = tmp_path / "out" / "broken_ir.json"
+    assert header_to_cdd_ir.main(
+        ["-i", str(broken_hdr), "-I", str(inc_dir), "-o", str(broken_out)]
+    ) == int(CormPyError.AST_LINT_FAILED)
+    assert not os.path.exists(broken_out)

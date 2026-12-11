@@ -143,6 +143,50 @@ def gather_files(
     )
 
 
+def discover_clang_system_args(existing_args: Sequence[str] = ()) -> list[str]:
+    """Discover macOS SDK ``-isysroot`` and Clang builtin ``-idirafter`` flags.
+
+    PyPI ``libclang`` wheels bundle ``libclang.{dylib,so}`` without Clang's
+    freestanding builtin header directory (``stddef.h``, ``stdbool.h``,
+    ``stdarg.h``) and without a default macOS ``MacOSX.sdk`` sysroot. Appending
+    ``-isysroot`` on Darwin and ``-idirafter <resource-dir>/include`` across
+    platforms allows both system and PyPI ``libclang`` builds to resolve all
+    ISO C89 and host system headers identically.
+
+    Args:
+        existing_args: Compiler flags already assembled for ``Index.parse``.
+
+    Returns:
+        Additional system header search flags to append to ``Index.parse`` args.
+    """
+    extra: list[str] = []
+    if sys.platform == "darwin" and "-isysroot" not in existing_args:
+        try:
+            sdk = subprocess.check_output(
+                ["xcrun", "--show-sdk-path"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            if sdk and os.path.exists(sdk):
+                extra.extend(["-isysroot", sdk])
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if "-idirafter" not in existing_args:
+        try:
+            res_dir = subprocess.check_output(
+                ["clang", "-print-resource-dir"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            if res_dir:
+                res_inc = os.path.join(res_dir, "include")
+                if os.path.isdir(res_inc):
+                    extra.extend(["-idirafter", res_inc])
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return extra
+
+
 def build_parse_args(
     filename: str,
     base_args: Sequence[str],
@@ -191,9 +235,13 @@ def build_parse_args(
                 i = 0
                 while i < len(filtered):
                     a = filtered[i]
-                    if a in ("-I", "-D", "-isystem", "-isysroot") and i + 1 < len(
-                        filtered
-                    ):
+                    if a in (
+                        "-I",
+                        "-D",
+                        "-isystem",
+                        "-isysroot",
+                        "-idirafter",
+                    ) and i + 1 < len(filtered):
                         hdr_args.extend([a, filtered[i + 1]])
                         i += 2
                         continue
@@ -203,15 +251,7 @@ def build_parse_args(
                 args = hdr_args
             else:
                 args = filtered
-    if sys.platform == "darwin" and "-isysroot" not in args:
-        try:
-            sdk = subprocess.check_output(
-                ["xcrun", "--show-sdk-path"], text=True
-            ).strip()
-            if sdk and os.path.exists(sdk):
-                args.extend(["-isysroot", sdk])
-        except (OSError, subprocess.SubprocessError):
-            pass
+    args.extend(discover_clang_system_args(args))
     for inc in (
         "include",
         "src",
